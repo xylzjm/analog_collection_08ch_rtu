@@ -143,7 +143,7 @@ static void publish_applied(channel_ao_t* me)
 }
 
 /**
- * @brief 一次采样步骤：读取、转换、校准、发布。
+ * @brief 一次采样步骤：读取、滤波、转换、发布。
  */
 static void do_sample(channel_ao_t* me)
 {
@@ -167,6 +167,10 @@ static void do_sample(channel_ao_t* me)
         publish(me, me->last_value, (uint16_t)CH_STATUS_NO_CJC);
         return;
     }
+
+    /* 三道前置检查全过的样点才进窗；convert 失败的样点已进窗（超量程
+     * 恢复更快），故障早退分支与冻结值永不进窗。 */
+    code = channel_filter_push(&me->filt, code);
 
     ctx.cold_junction = me->cjc_temp;
     ctx.linear_min    = me->cfg.linear_min;
@@ -207,6 +211,8 @@ static bool apply_pending(channel_ao_t* me)
 
     me->cfg       = me->pending;
     me->settle_ms = delay;
+    /* 改配必复位（含换类型/换速率）：防跨量程脏窗口残留，α 随速率重算。 */
+    channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
     publish_applied(me);
     elog_debug("channel_ao", "ch%u configured: type=%u rate=%u",
                (unsigned)me->ch, (unsigned)me->cfg.type,
@@ -243,6 +249,8 @@ void channel_ao_ctor(channel_ao_t* me,
     me->cfg.offset     = 0.0f;
     me->cfg.gain       = 1.0f;
     me->pending        = me->cfg;
+    /* 滤波参数编译期固定；α 按速率现算，apply 成功时还会复位重算。 */
+    channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
 }
 
 /**

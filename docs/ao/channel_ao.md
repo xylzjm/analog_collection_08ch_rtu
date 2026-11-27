@@ -12,7 +12,7 @@
 | 状态机 | QHsm 手写（`Q_TRAN`/`Q_SUPER`），一状态一处理函数 |
 | 独占资源 | `analog_input_t`（构造注入：`channel_ao_ctor(me, ch, input)`，组合根经 `analog_input_board_get(ch)` 接线——板级 API 与 AO/事件层均 0 基）：SIG24131 配置/读数、CV/COM 前端开关、IDAC |
 | 依赖接口 | `analog_input.h` 六操作：`configure / read_sample / convert / enable_break_detection / disable_break_detection / check_wire_break`（全部非阻塞，延迟经出参返回） |
-| 扩展变量 | `cfg`（生效配置）、`pending`（待应用）、`cjc_temp`/`cjc_valid` 缓存、`wire`（断线结果）、`last_value`、`settle_ms` |
+| 扩展变量 | `cfg`（生效配置）、`pending`（待应用）、`cjc_temp`/`cjc_valid` 缓存、`wire`（断线结果）、`last_value`、`settle_ms`、`filt`（码值滤波状态，`channel_filter_t`） |
 
 ## 2. 职责与不变量
 
@@ -103,6 +103,7 @@ AoChannel (top, 初始 → Unconfigured)
 wire != OK                            → 发布状态 2/3/4（值冻结），返回
 read_sample(&code)                    失败 → 发布状态 6（值冻结），返回
 TC 且 !cjc_valid                      → 发布状态 5（值冻结），返回
+code = channel_filter_push(&filt, code)   滤波码值（convert 之前）
 convert(code, ctx, &value)            失败 → 发布状态 7（值冻结），返回
 last_value 更新；发布 MEASURE_SIG(ch, value, 0)
 ```
@@ -110,6 +111,43 @@ last_value 更新；发布 MEASURE_SIG(ch, value, 0)
 `值冻结` = 值字段填 `last_value`（尚无首值时 0），有效性以状态码为准。`ctx` 组装：
 全部字段无条件填写（`cold_junction = cjc_temp`、`linear_min/linear_max = cfg.*`、
 `gain/offset = cfg.*`），各输入类型只消费自己需要的字段。
+
+### 软件滤波（码值域，`channel_filter.*`）
+
+- **位置与形态**：`do_sample()` 内对 ADC 码值滤波、再 `convert()` 换算；滤波值经
+  转换后即遥测值（输入寄存器 +0..+1 = 滤波后工程值，上位机唯一可见值）。不滤冷端
+  温度、不加原始值寄存器、不打日志（本轮非目标）。
+- **算法**：中值-3 + 一阶 EMA 级联（int32 进、int32 出，在 `convert()` 之前）。中值
+  级对单调转换可交换（仿射映射下逐位等价于滤工程值）；输出向最近整数取整
+  （±0.5 LSB 量化）。
+- **参数编译期固定、全通道同参**（`channel_filter.h` 单一出处：τ = 0.2 s、窗口 3、
+  `CHANNEL_FILTER_ENABLE` 默认 1）：不进 KV、不动 `ch_config_t`/寄存器布局，避开
+  已部署设备的 load_cfg 迁移陷阱。α = 1/(1+τ·R) 按生效速率现算（速率档经
+  `rate_millihz()` 查表取得；α 本身现算、无查表、无 libm）。阶跃 95 % 落定
+  ≈ 3τ = 0.6 s（τR ≫ 1 的档位；低速档离散修正显著，落定约 4 个样本，已知
+  接受项）。
+- **准入规则**：通过 wire/read/CJC 三道前置检查的样点才进窗（CJC 无效拍不进窗，
+  与冻结语义对齐）；`convert` 失败的真实激励样点已进窗——状态 7（超量程）由此
+  描述的是滤波后码值（convert 的入参）而非原始样点，恢复行为分两种情形：
+  持续越界（≥2 拍进窗）把 EMA 拉向被拒码值，恢复首拍可能过冲（测试固化的
+  2667/2111 轨迹）；单/双拍毛刺被中值掩掉，状态 7 最多延迟 2 拍才揭示（单拍
+  越界根本不揭示）。冻结值永不进窗（故障分支早退在推入之前，结构上自然
+  成立）。Settling 首拍走完整滤波路径，首次推入预填窗口与 EMA，首值立即有效、
+  无暖机跳变。
+- **状态与复位**：`channel_filter_t`（中值窗口 3×int32 + 计数 + EMA 状态 + α，
+  24 B/实例）内嵌 `channel_ao_t`，每 AO 独占。改配（APPLY 成功路径）复位窗口并按
+  新速率重算 α——换类型/换速率必复位，防跨量程脏窗口残留。
+- **总开关**：`CHANNEL_FILTER_ENABLE = 0` 时 `channel_filter_push()` 直通，
+  `channel_filter_init()/channel_filter_reset()` 编译为 no-op（保留签名），
+  开关同时是 ROM 逃生口，接口形状不变（宿主测试 `test_channel_filter_disabled`
+  固定该契约）。
+
+已知接受项（不在本轮处理）：低速档 EMA 平滑弱（主要防护是中值-3）；100 Hz 下
+50 Hz 混叠不归本滤波；TC/PT100 的 EMA 曲率误差可忽略；冷端温度不滤（CJ 噪声不被
+平滑）；断线检测模式切换不复位滤波——Detecting/Settling 空窗期间不采样，窗口/EMA
+跨检测空窗保留旧值，恢复 Measuring 首拍按配置速率 α 计权旧状态（带空窗滞后）；
+输出 ±0.5 LSB 量化，满量程（2^23）处 float 状态自身粒度约 1 LSB；无板上
+raw 对比手段。
 
 ## 6. 定时设计与改配隔离
 
@@ -158,5 +196,11 @@ QP 不自动丢弃迟到事件（`QTimeEvt_disarm` 契约明言由状态机处�
 
 宿主测试 `tests/test_channel_ao.c`（真实 QP dispatch + 事件/tick 注入）覆盖：先检后测
 轨迹、3 s 循环、状态码映射（含 `wire_status_code` 用例）、改配竞态穷举（迟到事件全落
-Unconfigured、连续改配合并为一次 configure）、速率档位（fake 调用日志）。上板验证：
-断线注入（2 / 3、4）、冷端失效（5）、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）。
+Unconfigured、连续改配合并为一次 configure）、速率档位（fake 调用日志）、滤波集成
+（发布值 = convert(滤波码值)、单点毛刺抹除、故障拍冻结值且窗口不动、CJC 无效拍
+不进窗、APPLY 复位无旧量程残留、超量程进窗后的恢复轨迹）。纯模块
+`tests/test_channel_filter.c`（另有 `-DCHANNEL_FILTER_ENABLE=0` 直通变体
+`test_channel_filter_disabled`）覆盖：毛刺抹除、阶跃落定样本数对照 τ = 0.2 s 解析值
+（多速率档）、α 边界（2.5/100 Hz）、历史极值界、±0.5 LSB 量化界、复位重填、
+仿射交换性（含滤波生效的敏感性断言，恒等实现可证伪）。上板验证：断线注入
+（2 / 3、4）、冷端失效（5）、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）。

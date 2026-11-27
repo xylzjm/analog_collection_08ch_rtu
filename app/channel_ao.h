@@ -13,6 +13,7 @@
 #include "qpc.h"
 
 #include "app.h"
+#include "channel_filter.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,6 +37,7 @@ typedef struct {
     analog_input_t* input; /**< 板级通道对象（借用）。 */
     ch_config_t cfg;       /**< 生效配置。 */
     ch_config_t pending;   /**< 等待 APPLY_SIG 的配置。 */
+    channel_filter_t filt; /**< 码值软件滤波状态（中值-3 + EMA）。 */
     float cjc_temp;        /**< 缓存的冷端温度。 */
     float last_value;      /**< 最近发布的值（故障时冻结）。 */
     uint32_t settle_ms;    /**< 下一次进入 Settling 的延迟。 */

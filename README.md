@@ -14,13 +14,13 @@ board/vendor_wk/        WorkBench 生成的外设初始化代码
 tests/                  宿主测试装置（run_host_tests.ps1 统一纳管）
 ```
 
-- `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`。
-- `tests/`：7 个宿主测试可执行（`test_reg_map`、`test_modbus_data`、`test_channel_ao`、`test_cold_junction_ao`、`test_modbus_ao`、`test_boot`、`test_analog_input_convert`）与设备假件（`tests/stubs/`）。测试链接真实 QP/C 源码（经 `tests/stubs/qp_port.h` 宿主端口，共享固件 `qp_config.h`），用事件注入与 tick 注入驱动真实 dispatch；假件只存在于设备边缘（analog_input 六槽 ops、tmp75 传输、Modbus 线路/定时器/临界区）与 FlashDB 链接边界（`fdb_fake`，以真实厂商头文件编译、链接期替换四个 FlashDB 入口）。`tests/run_host_tests.ps1` 编译并运行全部仓库内宿主测试。
+- `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`，码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；遥测值即滤波后工程值）。
+- `tests/`：9 个宿主测试可执行（`test_reg_map`、`test_modbus_data`、`test_channel_ao`、`test_cold_junction_ao`、`test_modbus_ao`、`test_boot`、`test_analog_input_convert`、`test_channel_filter`、`test_channel_filter_disabled`）与设备假件（`tests/stubs/`）。测试链接真实 QP/C 源码（经 `tests/stubs/qp_port.h` 宿主端口，共享固件 `qp_config.h`），用事件注入与 tick 注入驱动真实 dispatch；假件只存在于设备边缘（analog_input 六槽 ops、tmp75 传输、Modbus 线路/定时器/临界区）与 FlashDB 链接边界（`fdb_fake`，以真实厂商头文件编译、链接期替换四个 FlashDB 入口）。`tests/run_host_tests.ps1` 编译并运行全部仓库内宿主测试。
 - `board/`：时钟、外设、SysTick/NVIC 与板级设备对象；不初始化日志、不在 `board_init()` 内打开 FlashDB。
 - `board/ports/`：SEGGER RTT、EasyLogger、FlashDB/FAL、QP 的移植代码。
 - `board/vendor_wk/`：WorkBench 生成代码，保留其原始注释。
 
-应用层设计（活动对象划分、事件契约、容量与启动）见 `docs/qp-application-design.md`，每个活动对象的独立设计文档见 `docs/ao/`（`channel_ao.md` ×8 实例、`cold_junction_ao.md`、`modbus_ao.md`），纯寄存器映射见 `docs/component/reg_map.md`；本文只描述板级、驱动与移植。应用层已按设计实现（10 个活动对象 + 纯模块 `reg_map`；AoModbus 自含镜像、写事务与持久化），板上行为（时序、固化、断线码）尚待硬件验证。
+应用层设计（活动对象划分、事件契约、容量与启动）见 `docs/qp-application-design.md`，每个活动对象的独立设计文档见 `docs/ao/`（`channel_ao.md` ×8 实例、`cold_junction_ao.md`、`modbus_ao.md`），纯寄存器映射见 `docs/component/reg_map.md`；本文只描述板级、驱动与移植。应用层已按设计实现（10 个活动对象 + 纯模块 `reg_map`、`channel_filter`；AoModbus 自含镜像、写事务与持久化），板上行为（时序、固化、断线码）尚待硬件验证。
 
 ## 启动顺序
 

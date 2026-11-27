@@ -84,6 +84,7 @@ $tests = @(
         Name = 'test_channel_ao'
         Sources = @('tests/test_channel_ao.c',
                     'app/channel_ao.c',
+                    'app/channel_filter.c',
                     'tests/stubs/analog_input_fake.c',
                     'tests/stubs/host_support.c') + $qpSources
         Extra = @()
@@ -111,6 +112,7 @@ $tests = @(
         Name = 'test_boot'
         Sources = @('tests/test_boot.c',
                     'app/channel_ao.c',
+                    'app/channel_filter.c',
                     'app/cold_junction_ao.c',
                     'app/modbus_ao.c',
                     'app/reg_map.c',
@@ -128,6 +130,19 @@ $tests = @(
         Sources = @('tests/test_analog_input_convert.c',
                     '../library/interface/analog_input/analog_input_math.c')
         Extra = @()
+    },
+    @{
+        Name = 'test_channel_filter'
+        Sources = @('tests/test_channel_filter.c',
+                    'app/channel_filter.c')
+        Extra = @()
+    },
+    @{
+        # 同一测试源以总开关关闭重编：验证 push() 直通契约。
+        Name = 'test_channel_filter_disabled'
+        Sources = @('tests/test_channel_filter.c',
+                    'app/channel_filter.c')
+        Extra = @('-DCHANNEL_FILTER_ENABLE=0')
     }
 )
 

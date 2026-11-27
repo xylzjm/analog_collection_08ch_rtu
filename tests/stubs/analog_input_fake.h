@@ -42,6 +42,8 @@ typedef struct {
     int32_t sample_code;
     analog_input_status_t convert_status;
     float convert_raw;
+    uint8_t convert_from_code; /**< 非 0：convert() 用码值本身当原始工程量。 */
+    int32_t last_convert_code; /**< convert() 最近一次收到的码值。 */
     analog_input_status_t enable_status;
     uint32_t enable_delay_ms;
     analog_input_status_t check_status;

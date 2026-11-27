@@ -16,7 +16,7 @@
 | --- | --- |
 | 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、3 s 切换、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
 | 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM），armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
-| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；`tests/` 7 个宿主测试可执行（§9） |
+| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；`tests/` 9 个宿主测试可执行（§9） |
 
 ### 架构形状的理由（why）
 
@@ -67,7 +67,7 @@
 | 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s + 4 拍切换空窗（稳定规则：enable 后 2 个转换 + disable 后 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2）；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
 | 最坏突发 | 启动 ≤8×`CONFIG_SET_SIG`；写帧限单通道块（1 帧 1 条配置事件）；测量发布 8×100 Hz = 800 事件/s |
 | 最长 RTC | 通道采样步 ≤ 1 ms；冷端步 ≤ 3 ms；Modbus 读帧 ≤ 0.5 ms；写帧（含同步固化）≤ 30 ms |
-| RAM 预算 | 新增 ≈ 5~5.5 KB，目标总占用 ≤ 10/16 KB |
+| RAM 预算 | 新增 ≈ 5.2~5.7 KB，目标总占用 ≤ 10/16 KB |
 | 故障与安全 | 故障位域与通道状态实时上报；加载失败不下发不顶替（b2）；固化失败整笔拒绝（EX 04 + b1）；断言 fail-safe 停机留现场 |
 
 ## 3. 活动对象划分与职责
@@ -87,7 +87,7 @@
 
 | 对象 | 职责/不变量 | 独占资源 | 优先级 | 最长 RTC | 选择理由 |
 | --- | --- | --- | --- | --- | --- |
-| `AoChannel` ×8 | 该通道采集全生命周期：配置应用、采样换算、校准、断线检测循环、通道状态；不变量：测量/断线硬件模式互斥 | 本通道 `analog_input_t` | 2..9 | ≤ 1 ms | 8 路各有速率/模式/故障生命周期 |
+| `AoChannel` ×8 | 该通道采集全生命周期：配置应用、采样滤波（码值中值-3+EMA，`channel_filter` 纯模块）、换算、校准、断线检测循环、通道状态；不变量：测量/断线硬件模式互斥 | 本通道 `analog_input_t` | 2..9 | ≤ 1 ms | 8 路各有速率/模式/故障生命周期 |
 | `AoColdJunction` | 冷端温度供给与有效性；不变量：`CJC_SIG` 每 1 s 心跳（含失败时 invalid） | TMP75 + 软 I2C 总线 | 10 | ≤ 3 ms | 整板唯一 TMP75/I2C 主，多 TC 共享一个冷端源 |
 | `AoModbus` | 协议终结；镜像=已固化配置+各事件最近状态；写事务（校验→同步固化+读回→镜像→发布）；持久化；故障位域合成 | `modbus_slave` 实例（USART1/TMR14 经板级端口）、参数分区（FlashDB `fdb_kvdb`） | 11 | ≤ 30 ms（写帧）/ ≤ 0.5 ms（其余） | 帧事件来自 ISR 需独立队列吸收；EX 04 语义要求固化在写回调返回前完成 |
 
@@ -105,7 +105,7 @@
 | `CONFIG_SET_SIG` | `{ch, cfg}`（`ch` **0 基**，与镜像/KV/寄存器块同基） | `AoModbus`（启动加载 / 写帧提交成功）→ 8×`AoChannel` | 发布—订阅 | 动态 池B | 仅提交成功后发布；接收者按 `ch` 过滤；命中→改配隔离（channel_ao.md §6） | 启动 ≤8；写帧 1 |
 | `APPLY_SIG` | 无 | `applyEvt` 自投（静态，8 通道共用） | 自投 FIFO | 静态 | 仅 Unconfigured 响应：`configure(pending)`→先检后测重入 | 每次改配 1 |
 | `CFG_APPLIED_SIG` | `{ch}` | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | apply 成功即发布，AoModbus 记 `config.applied[ch]=1`；失败不发布（状态 6 + 同值重写重试） | 每次改配成功 1 |
-| `MEASURE_SIG` | `{ch, value, status}`（status 为 `ch_status_t`） | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | 只保留最新，镜像覆盖写 | 8×100 Hz = 800/s |
+| `MEASURE_SIG` | `{ch, value, status}`（status 为 `ch_status_t`） | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | value = 滤波后工程值（channel_ao.md §5）；只保留最新，镜像覆盖写 | 8×100 Hz = 800/s |
 | `CJC_SIG` | `{temp_c, valid}` | `AoColdJunction` → 8×`AoChannel`、`AoModbus` | 发布—订阅 | 动态 池A | 心跳 1 Hz，通道缓存最近一条 | 1 Hz + 启动 1 |
 | `SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG` | 无参 | 各 AO 时间事件自投 | 自投 FIFO | 静态 `QTimeEvt` | 迟到事件经改配隔离落 Unconfigured（channel_ao.md §6） | 见各 AO 文档 |
 
@@ -185,9 +185,10 @@ QV 协作内核：任一 AO 的响应窗口 = 他人最长 RTC（AoModbus 写回
 | 池A（MEASURE/CFG_APPLIED/CJC） | 20 B | 16 | 一轮发布 8×MEASURE+1×CJC + 裕量 | 320 B |
 | 池B（CONFIG_SET） | 32 B | 16 | 启动 ≤8 实例 + 裕量 | 512 B |
 
-其余：静态事件 4 个（ROM）；AO 结构实测 1.8 KB（8×通道 180 B + 冷端 76 B + Modbus
-284 B；25 个 QTimeEvt 内嵌其中，不另计）；Modbus 缓冲 512 B；FDB 缓存 1.5~2 KB——
-加队列 496 B 与事件池 832 B，合计新增 ≈ 5.0~5.5 KB。CPU 预算**待实测**（-O1）：
+其余：静态事件 4 个（ROM）；AO 结构实测 2.0 KB（8×通道 204 B（含 24 B 滤波状态）
++ 冷端 76 B + Modbus 284 B；25 个 QTimeEvt 内嵌其中，不另计）；Modbus 缓冲 512 B；
+FDB 缓存 1.5~2 KB——加队列 496 B 与事件池 832 B，合计新增 ≈ 5.2~5.7 KB。CPU 预算
+**待实测**（-O1）：
 8 通道全开 100 Hz ≈ 64% CPU 估算；超预算处置顺序：限 Σ 采样率 → `analog_input_math`
 单独 -O1 → 降最大档位，不得丢样本维持"稳定"。
 
@@ -227,10 +228,12 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
 
 - 日志：`elog`（转换关键点、固化 key/结果、队列低水位）；异常现场 `Q_onError` RTT
   直写（ISR 安全）；不使用 QS/QSpy。
-- 宿主测试 7 个可执行（`tests/run_host_tests.ps1`）：`test_reg_map`（纯映射）、
+- 宿主测试 9 个可执行（`tests/run_host_tests.ps1`）：`test_reg_map`（纯映射）、
   `test_modbus_data`（写事务+持久化，回调级直驱）、`test_channel_ao`、
   `test_cold_junction_ao`（冷端心跳/失效/自愈，tmp75_port_fake 注入）、
-  `test_modbus_ao`、`test_boot`（场景 1/2）、`test_analog_input_convert`。
+  `test_modbus_ao`、`test_boot`（场景 1/2）、`test_analog_input_convert`、
+  `test_channel_filter`（码值滤波纯模块）与 `test_channel_filter_disabled`
+  （同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通变体）。
 - 上板验证要点（尚未在硬件收口）：写事务全路径（EX 00=已固化 / 03 整帧拒绝 /
   04+b1）、掉电循环（旧值或新值）、断线码（TC 2 / PT100 3、4）、冷端失效 ≤3 s（3 拍）内
   b0、8×100 Hz 压测低水位、Modbus 应答时序。

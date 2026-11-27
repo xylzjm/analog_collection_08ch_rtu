@@ -116,6 +116,7 @@ virtualFolder:
         - path: app/reg_map.c
         - path: app/modbus_ao.c
         - path: app/channel_ao.c
+        - path: app/channel_filter.c
         - path: app/cold_junction_ao.c
       folders: []
     - name: board

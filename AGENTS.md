@@ -29,8 +29,8 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 - 只能通过 EIDE 构建：VS Code 任务 `build`、`rebuild`、`clean`、`flash`、
   `build and flash`，或使用项目 uid `2b2c107904df4cdb1e97e57d6947db29` 的 EIDE MCP
   工具（`rebuild` 是可靠的全量检查）。
-- 一次干净构建是 64 个 C 文件 + 1 个汇编文件，ROM 51.38/60 KB（85.6 %），RAM
-  9.09/16 KB。`-O1` 是有意为之：在 `-O0` 下完整 QP 运行时加上 FlashDB KV 层大约
+- 一次干净构建是 65 个 C 文件 + 1 个汇编文件，ROM 51.65/60 KB（86.1 %），RAM
+  9.28/16 KB。`-O1` 是有意为之：在 `-O0` 下完整 QP 运行时加上 FlashDB KV 层大约
   需要 70 KB，装不下。把 ROM 余量当作稀缺资源。
 - 烧录时绝不要整片擦除：最后 4 KB（`0x0800F000..0x0800FFFF`）存放 `fdb_kvdb`
   参数分区，而 ROM 只链接到 60 KB（`0xF000`）。
@@ -73,7 +73,9 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 ## 应用层
 
 - 满载板：10 个活动对象，每个已焊接位置一个 AoChannel，优先级 2..9，
-  AoColdJunction 10，AoModbus 11，外加纯模块 `reg_map`。每个 AO 一个文件，QP/C
+  AoColdJunction 10，AoModbus 11，外加纯模块 `reg_map`、`channel_filter`（码值
+  中值-3+EMA 滤波，编译期参数单一出处 `channel_filter.h`；`do_sample()` 内先滤
+  码值再 `convert()`，改配复位窗口并重算 α）。每个 AO 一个文件，QP/C
   示例风格：`app/channel_ao.*`、`app/cold_junction_ao.*`、`app/modbus_ao.*`；
   `app/app.h` 存放共享词汇（`ch_config_t`、信号、事件负载）。QV 是协作式的：
   活动对象之间永不抢占；ISR 只向各自的队列投递事件。SysTick（1 ms）是 QP 时间事件
@@ -136,14 +138,17 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
    否则抛错。脚本逐个编译并运行每个测试；新增测试必须加入它的 `$tests` 表。
    `tests/stubs` 必须保持在包含顺序的首位，这样主机的 `qp_port.h`、`elog.h` 和
    `fdb_cfg.h` 影子才能优先于固件头文件。
-   - 七个可执行文件，全部位于 `tests/`（扁平）：`test_reg_map`（纯映射）、
+   - 九个可执行文件，全部位于 `tests/`（扁平）：`test_reg_map`（纯映射）、
      `test_modbus_data`（直接通过数据空间回调、在 `fdb_fake` 介质上驱动的写事务与
      持久化，不经帧；同时在 `test_fake_medium()` 中固定假实现自身的契约）、
      `test_channel_ao` 与 `test_modbus_ao`（事件/节拍注入的 AO 测试）、
      `test_cold_junction_ao`（基于 `tmp75_port_fake` 的冷端心跳、故障冻结与恢复）、
      `test_boot`（启动集成；接受场景参数 1 或 2，因为 QP 注册表不会在同一进程内
-     重建两次）以及 `test_analog_input_convert`（`board/inc/analog_input_convert.h`
-     中仅头文件的转换公式，对照手工推导的电气锚点，不链接 QP，不含板级编译单元）。
+     重建两次）、`test_analog_input_convert`（`board/inc/analog_input_convert.h`
+     中仅头文件的转换公式，对照手工推导的电气锚点，不链接 QP，不含板级编译单元）
+     以及 `test_channel_filter`（`channel_filter` 纯模块：毛刺抹除、阶跃落定、
+     α 边界、量化界、复位重填、仿射交换性；`test_channel_filter_disabled` 是同一
+     源以 `-DCHANNEL_FILTER_ENABLE=0` 编译的直通变体）。
    - AO 测试把真实的 QP/C 源文件（`../middleware/qp/qpc/src/qf/*` + `qv.c`）链接
      到主机移植层 `tests/stubs/qp_port.h` 上，后者共用固件的 `qp_config.h`；调度
      循环复刻 QV 三元组（`QActive_get_` -> `QASM_DISPATCH` -> `QF_gc`）。三个设备

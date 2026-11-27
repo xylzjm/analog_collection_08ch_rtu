@@ -54,9 +54,9 @@ static analog_input_status_t fake_convert(analog_input_t* self,
     analog_input_fake_t* f = (analog_input_fake_t*)self;
     float value;
 
-    (void)sample_code;
+    f->last_convert_code = sample_code;
     record(f, (uint8_t)ANALOG_INPUT_FAKE_CONVERT);
-    value = f->convert_raw;
+    value = (f->convert_from_code != 0U) ? (float)sample_code : f->convert_raw;
     if ( context != NULL ) {
         value = (value * context->gain) + context->offset;
     }
@@ -114,6 +114,8 @@ void analog_input_fake_init(analog_input_fake_t* f)
     f->sample_code        = 1000;
     f->convert_status     = ANALOG_INPUT_OK;
     f->convert_raw        = 25.0f;
+    f->convert_from_code  = 0U;
+    f->last_convert_code  = 0;
     f->enable_status      = ANALOG_INPUT_OK;
     f->enable_delay_ms    = 100U;
     f->check_status       = ANALOG_INPUT_OK;

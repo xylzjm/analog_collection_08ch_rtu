@@ -762,6 +762,235 @@ static void test_rate_table(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* 批次 3：码值软件滤波集成                                                   */
+/*----------------------------------------------------------------------------*/
+
+/**
+ * @brief 逐字段比较滤波状态（结构体含填充字节，不用 memcmp）。
+ */
+static int filt_same(const channel_filter_t* a,
+                     const channel_filter_t* b)
+{
+    return (a->window[0] == b->window[0])
+           && (a->window[1] == b->window[1])
+           && (a->window[2] == b->window[2])
+           && (a->count == b->count)
+           && (a->ema_state == b->ema_state)
+           && (a->alpha == b->alpha);
+}
+
+/** @brief 10 Hz（rate code 2）下推过恰好一个采样节拍。 */
+static void filter_beat(void)
+{
+    tick(100U);
+    drain();
+}
+
+/** @brief 取回一条 MEASURE_SIG，断言值与状态后回收事件。 */
+static void check_measure(float value,
+                          uint16_t status)
+{
+    QEvt const* e = rec_take();
+
+    CHECK(e != NULL);
+    if ( e != NULL ) {
+        measure_evt_t const* m = Q_EVT_CAST(measure_evt_t);
+
+        CHECK(m->value == value);
+        CHECK(m->status == status);
+        QF_gc(e);
+    }
+}
+
+/**
+ * @brief 发布值 = convert(滤波码值)：单样点大毛刺被中值抹除。
+ */
+static void test_filter_publish_and_spike(void)
+{
+    scenario_begin();
+    fake.convert_from_code = 1U;
+    fake.sample_code       = 1000;
+    drive_to_measuring((uint8_t)CH_TYPE_4_20MA, CH_TC_TYPE_NONE, 2U);
+
+    /* 首拍预填：convert 看到的就是原始码值。 */
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    CHECK(fake.last_convert_code == 1000);
+
+    /* 单点大毛刺：中值抹除，convert 仍看到 1000 而非 100000。 */
+    fake.sample_code = 100000;
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    CHECK(fake.last_convert_code == 1000);
+
+    /* 回到稳态：窗口滑过毛刺，值不变。 */
+    fake.sample_code = 1000;
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    CHECK(fake.last_convert_code == 1000);
+    drain_all();
+}
+
+/**
+ * @brief 故障拍冻结值 = 上次发布工程值，且滤波窗口不动。
+ */
+static void test_filter_fault_freezes_and_skips(void)
+{
+    channel_filter_t snapshot;
+
+    scenario_begin();
+    fake.convert_from_code = 1U;
+    fake.sample_code       = 1000;
+    drive_to_measuring((uint8_t)CH_TYPE_4_20MA, CH_TC_TYPE_NONE, 2U);
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    snapshot = ao.filt;
+
+    /* read_sample 失败拍：早退在推入之前，值冻结、窗口不动。 */
+    fake.read_status = ANALOG_INPUT_ERR_IO;
+    fake.sample_code = 777777;
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_HW_ERROR);
+    CHECK(filt_same(&ao.filt, &snapshot));
+
+    /* 恢复后从原窗口继续：777777 从未进窗。 */
+    fake.read_status = ANALOG_INPUT_OK;
+    fake.sample_code = 1000;
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    CHECK(fake.last_convert_code == 1000);
+    drain_all();
+}
+
+/**
+ * @brief CJC 无效拍不进窗口（与冻结语义对齐）。
+ */
+static void test_filter_cjc_gate_skips_window(void)
+{
+    channel_filter_t snapshot;
+
+    scenario_begin();
+    fake.convert_from_code = 1U;
+    fake.sample_code       = 1000;
+    publish_cjc(25.0f, 1U);
+    drain();
+    drive_to_measuring((uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_K, 2U);
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    snapshot = ao.filt;
+
+    /* 冷端无效拍：码值可读但不进窗，发布冻结值。 */
+    publish_cjc(25.0f, 0U);
+    drain();
+    fake.sample_code = 999999;
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_NO_CJC);
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_NO_CJC);
+    CHECK(filt_same(&ao.filt, &snapshot));
+
+    /* 冷端恢复：两拍 999999 若进过窗，此处中值会是 999999。 */
+    publish_cjc(25.0f, 1U);
+    drain();
+    fake.sample_code = 1000;
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    CHECK(fake.last_convert_code == 1000);
+    drain_all();
+}
+
+/**
+ * @brief 改配复位：APPLY 后窗口不残留旧量程码值，α 按新速率重算。
+ */
+static void test_filter_reset_on_apply(void)
+{
+    float d;
+
+    scenario_begin();
+    fake.convert_from_code = 1U;
+    fake.sample_code       = 1000;
+    drive_to_measuring((uint8_t)CH_TYPE_4_20MA, CH_TC_TYPE_NONE, 2U);
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+
+    /* 换速率改配（10 -> 50 Hz）：APPLY 成功路径复位窗口并重算 α。 */
+    fake.sample_code = -5000;
+    publish_config((uint8_t)CH_TYPE_4_20MA, CH_TC_TYPE_NONE, 9U);
+    drain();
+    drain();
+    CHECK(ao.filt.count == 0U);
+    d = ao.filt.alpha - (1.0f / 11.0f);
+    CHECK((d > -0.000001f) && (d < 0.000001f));
+
+    /* 首拍预填：新量程码值立即生效（旧窗口残留时中值会是 1000）。 */
+    tick(fake.configure_delay_ms + 1U);
+    drain();
+    check_measure(-5000.0f, (uint16_t)CH_STATUS_OK);
+    CHECK(fake.last_convert_code == -5000);
+    drain_all();
+}
+
+/**
+ * @brief 超量程样点进窗后的恢复轨迹（发布值 = convert(滤波码值)）。
+ *
+ * 10 Hz 下 α = 1/3，解析轨迹：两拍 4000 把 EMA 从 1000 拉到 2000；恢复拍
+ * 中值 4000 → EMA 2666.67（发布 2667）→ 2111 → 单调收敛回 1000。
+ */
+static void test_filter_out_of_range_recovery(void)
+{
+    float prev;
+    uint16_t i;
+
+    scenario_begin();
+    fake.convert_from_code = 1U;
+    fake.sample_code       = 1000;
+    drive_to_measuring((uint8_t)CH_TYPE_4_20MA, CH_TC_TYPE_NONE, 2U);
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OK);
+
+    /* 超量程拍：码值 4000 照样进窗，发布冻结值。 */
+    fake.sample_code    = 4000;
+    fake.convert_status = ANALOG_INPUT_ERR_CONVERSION;
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+    CHECK(fake.last_convert_code == 1000); /* 中值仍 1000 */
+    filter_beat();
+    check_measure(1000.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+    CHECK(fake.last_convert_code == 2000); /* EMA 已被 4000 拉起 */
+
+    /* 恢复：convert(2667) 即发布值——轨迹起点证明超量程样点已进窗。 */
+    fake.sample_code    = 1000;
+    fake.convert_status = ANALOG_INPUT_OK;
+    filter_beat();
+    check_measure(2667.0f, (uint16_t)CH_STATUS_OK);
+    CHECK(fake.last_convert_code == 2667);
+    filter_beat();
+    check_measure(2111.0f, (uint16_t)CH_STATUS_OK);
+
+    /* 后续轨迹严格单调收敛回 1000。 */
+    prev = 2111.0f;
+    for ( i = 0U; i < 10U; ++i ) {
+        QEvt const* e;
+
+        filter_beat();
+        e = rec_take();
+        CHECK(e != NULL);
+        if ( e != NULL ) {
+            measure_evt_t const* m = Q_EVT_CAST(measure_evt_t);
+
+            CHECK(m->value < prev);
+            CHECK(m->value > 1000.0f);
+            prev = m->value;
+            QF_gc(e);
+        }
+    }
+    drain_all();
+}
+
+/*----------------------------------------------------------------------------*/
 
 int main(void)
 {
@@ -777,6 +1006,11 @@ int main(void)
     test_cjc_validity_gates_tc_samples();
     test_configure_failure_parks();
     test_rate_table();
+    test_filter_publish_and_spike();
+    test_filter_fault_freezes_and_skips();
+    test_filter_cjc_gate_skips_window();
+    test_filter_reset_on_apply();
+    test_filter_out_of_range_recovery();
 
     printf("test_channel_ao: %d checks, %d failures\n", checks, failures);
     return (failures == 0) ? 0 : 1;
