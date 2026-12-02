@@ -7,7 +7,7 @@
 
 #include "channel_filter.h"
 
-#if (CHANNEL_FILTER_ENABLE != 0)
+#if ( CHANNEL_FILTER_ENABLE != 0 )
 
 /**
  * @brief 三个整数的中值（排序网络，三次比较交换）。
@@ -53,7 +53,7 @@ static int32_t round_to_int(float x)
 void channel_filter_init(channel_filter_t* f,
                          uint32_t rate_millihz)
 {
-#if (CHANNEL_FILTER_ENABLE != 0)
+#if ( CHANNEL_FILTER_ENABLE != 0 )
     float rate_hz = (float)rate_millihz / 1000.0f;
 
     /* α = 1/(1+τ·R)；速率 0 视为关闭 EMA 平滑（仅剩中值级）。 */
@@ -69,7 +69,7 @@ void channel_filter_init(channel_filter_t* f,
 
 void channel_filter_reset(channel_filter_t* f)
 {
-#if (CHANNEL_FILTER_ENABLE != 0)
+#if ( CHANNEL_FILTER_ENABLE != 0 )
     f->count     = 0U;
     f->ema_state = 0.0f;
 #else
@@ -80,7 +80,7 @@ void channel_filter_reset(channel_filter_t* f)
 int32_t channel_filter_push(channel_filter_t* f,
                             int32_t code)
 {
-#if (CHANNEL_FILTER_ENABLE != 0)
+#if ( CHANNEL_FILTER_ENABLE != 0 )
     int32_t med;
     float input;
 

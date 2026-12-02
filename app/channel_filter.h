@@ -40,9 +40,9 @@ extern "C" {
  */
 typedef struct {
     int32_t window[CHANNEL_FILTER_WINDOW]; /**< 中值窗口（首值预填）。 */
-    uint8_t count; /**< 窗内有效样点数：0 = 复位后未推入，首次推入预填后恒 3。 */
-    float ema_state; /**< EMA 状态（float 域）。 */
-    float alpha;     /**< EMA 系数 α = 1/(1+τ·R)。 */
+    uint8_t count;                         /**< 窗内有效样点数：0 = 复位后未推入，首次推入预填后恒 3。 */
+    float ema_state;                       /**< EMA 状态（float 域）。 */
+    float alpha;                           /**< EMA 系数 α = 1/(1+τ·R)。 */
 } channel_filter_t;
 
 /**
