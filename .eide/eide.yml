@@ -93,8 +93,8 @@ virtualFolder:
           folders: []
         - name: segger_rtt
           files:
-            - path: ../middleware/SEGGER_RTT_V850/RTT/SEGGER_RTT.c
-            - path: ../middleware/SEGGER_RTT_V850/RTT/SEGGER_RTT_printf.c
+            - path: ../middleware/RTT/RTT/SEGGER_RTT.c
+            - path: ../middleware/RTT/RTT/SEGGER_RTT_printf.c
           folders: []
         - name: easylogger
           files:
@@ -251,10 +251,10 @@ targets:
         - board/ports/flashdb
         - board/ports/segger_rtt
         - ../middleware/EasyLogger/easylogger/inc
-        - ../middleware/SEGGER_RTT_V850/RTT
-        - ../middleware/SEGGER_RTT_V850/Config
-        - ../middleware/flashDB/inc
-        - ../middleware/flashDB/port/fal/inc
+        - ../middleware/RTT/RTT
+        - ../middleware/RTT/Config
+        - ../middleware/FlashDB/inc
+        - ../middleware/FlashDB/port/fal/inc
         - ../library/device/tmp75/inc
         - ../library/protocol/i2c_soft/inc
         - app
