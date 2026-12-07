@@ -21,8 +21,8 @@
             <ParametersSub name="TransmissionMode" value="SPI_TRANSMIT_FULL_DUPLEX"/>
             <ParametersSub name="Mode" value="SPI_MODE_MASTER"/>
             <ParametersSub name="FirstBit" value="SPI_FIRST_BIT_MSB"/>
-            <ParametersSub name="ClkDivision" value="SPI_MCLK_DIV_64"/>
-            <ParametersSub name="ClockFrequency" value="1875000"/>
+            <ParametersSub name="ClkDivision" value="SPI_MCLK_DIV_128"/>
+            <ParametersSub name="ClockFrequency" value="937500"/>
             <ParametersSub name="CLKPhase" value="SPI_CLOCK_PHASE_2EDGE"/>
         </Parameters>
     </SPI1>
