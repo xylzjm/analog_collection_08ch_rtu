@@ -83,6 +83,7 @@
             <Parameters name="Label" value="CTRL_COM_4"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PF0/HEXT_IN">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_8"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PF1/HEXT_OUT">
@@ -108,15 +109,18 @@
             <Parameters name="Label" value="CTRL_COM_1"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB0">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_5"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB1">
             <Parameters name="Label" value="CTRL_CV_1"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB2">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_4"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB10">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_1"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB11">
@@ -126,6 +130,7 @@
             <Parameters name="Label" value="CTRL_COM_2"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB13">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_7"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB14">
@@ -135,6 +140,7 @@
             <Parameters name="Label" value="CTRL_COM_6"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PA8">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_2"/>
         </Signal>
         <Signal SignalName="USART1_TX" PinName="PA9">
@@ -153,6 +159,7 @@
             <Parameters name="Label" value="CTRL_COM_3"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PF7">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_6"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB4">
@@ -171,6 +178,7 @@
             <Parameters name="Label" value="SW_ADDR2"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PB9">
+            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="Label" value="CTRL_nCS_3"/>
         </Signal>
     </GPIO>
