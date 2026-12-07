@@ -113,6 +113,7 @@ virtualFolder:
     - name: app
       files:
         - path: app/main.c
+        - path: app/spi_pin_test.c
         - path: app/reg_map.c
         - path: app/modbus_ao.c
         - path: app/channel_ao.c
@@ -272,6 +273,7 @@ targets:
       - <virtual_root>/board/at32_wk/main.c
       - <virtual_root>/board/vendor_wk/main.c
       - <virtual_root>/board/vendor_wk/at32f421_int.c
+      - <virtual_root>/app/spi_pin_test.c
     settings:
       debugger: cortex-debug
     toolchain: AC6
