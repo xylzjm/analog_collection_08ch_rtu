@@ -15,8 +15,8 @@
 `reg_space_t`（coil/discrete/holding/input）、`reg_span_kind_t`（CH_CFG/DEV/
 CH_IN/SYS）、`reg_span_t`（space/base/n/kind/channel）。一张按 `space` 分段的
 静态 const 表即寄存器地图的唯一出处：holding 段 9 项（8×`CH_CFG` @ 16n +
-`DEV` @ 128）、input 段 9 项（8×`CH_IN` @ 8n + `SYS` @ 64..71）、coil/discrete
-段**为空**。"空间有无映射"由表回答，产品裁剪零成本。
+`DEV` @ 128）、input 段 9 项（8×`CH_IN` @ 8n + `SYS` @ 64..71，n 均为 0 基通道
+号）、coil/discrete 段**为空**。"空间有无映射"由表回答，产品裁剪零成本。
 
 - **8 位置单源**：通道行由 `board_config.h` 的 `BOARD_POSITIONS` X 宏展开（与 KV
   默认表同源），行数编译期守卫——不存在第二份手维护的位置清单。
