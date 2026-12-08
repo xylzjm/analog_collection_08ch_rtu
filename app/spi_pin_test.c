@@ -2,11 +2,13 @@
  * @file spi_pin_test.c
  * @brief SPI 引脚手动位拍测试固件（硬件排障专用独立入口）。
  *
- * 不初始化 SPI1 外设、不触碰任何芯片：SCK/MOSI/片选全部当普通 GPIO 手动
- * 驱动并回读实际电平，MISO 只读，配合逻辑分析仪在 MCU 侧与隔离器两侧逐
- * 段定位硬件故障。与 app/main.c 互斥参与构建（都提供 main）：正常固件构
- * 建排除本文件，排障时改为排除 app/main.c 并启用本文件。命令经 SEGGER
- * RTT 通道 0 收发，运行期字符串全部为英文。
+ * 默认不初始化 SPI1 外设、不触碰任何芯片：SCK/MOSI/片选全部当普通 GPIO
+ * 手动驱动并回读实际电平，MISO 只读，配合逻辑分析仪在 MCU 侧与隔离器两
+ * 侧逐段定位硬件故障。X/S 命令按需接管 SPI1 外设做真传输（与生产固件同
+ * 一传输循环、同一 CS 建立时间），用于和 x 的手动位拍逐字节对比。与
+ * app/main.c 互斥参与构建（都提供 main）：正常固件构建排除本文件，排障
+ * 时改为排除 app/main.c 并启用本文件。命令经 SEGGER RTT 通道 0 收发，
+ * 运行期字符串全部为英文。
  */
 
 #include "SEGGER_RTT.h"
@@ -75,6 +77,12 @@ static uint8_t sck_cmd;
 static uint8_t mosi_cmd;
 static uint8_t cs_cmd[BOARD_CHANNEL_COUNT];
 static gpio_pull_type miso_pull;
+
+/* SPI1 外设在线配置（S 命令）：mode 0..3 = CPOL*2+CPHA，div 0..9 =
+ * SPI_MCLK_DIV_2..1024；X 首次使用时套用生产同款 mode1、DIV_128。 */
+static uint8_t spi_cfg_mode;
+static uint8_t spi_cfg_div;
+static uint8_t spi_cfg_valid;
 
 /*----------------------------------------------------------------------------*/
 /* 电平控制                                                                   */
@@ -199,6 +207,57 @@ static void miso_print(void)
                             pull_name_get(miso_pull));
 }
 
+/**
+ * @brief 把 SCK/MOSI/MISO 切回普通 GPIO 并保持当前电平（X 传输后恢复）。
+ *
+ * 先按引脚实际电平预写 ODR 再切模式，切换瞬间不产生跳变；SCK/MOSI 的
+ * 指令记录同步为实际电平。
+ */
+static void pins_gpio_mode(void)
+{
+    gpio_init_type gpio_init_struct;
+
+    if ( pin_read(SCK_GPIO_PORT, SCK_PIN) != 0U ) {
+        gpio_bits_set(SCK_GPIO_PORT, SCK_PIN);
+    } else {
+        gpio_bits_reset(SCK_GPIO_PORT, SCK_PIN);
+    }
+    if ( pin_read(MOSI_GPIO_PORT, MOSI_PIN) != 0U ) {
+        gpio_bits_set(MOSI_GPIO_PORT, MOSI_PIN);
+    } else {
+        gpio_bits_reset(MOSI_GPIO_PORT, MOSI_PIN);
+    }
+    gpio_default_para_init(&gpio_init_struct);
+    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
+    gpio_init_struct.gpio_out_type       = GPIO_OUTPUT_PUSH_PULL;
+    gpio_init_struct.gpio_mode           = GPIO_MODE_OUTPUT;
+    gpio_init_struct.gpio_pins           = SCK_PIN;
+    gpio_init_struct.gpio_pull           = GPIO_PULL_NONE;
+    gpio_init(SCK_GPIO_PORT, &gpio_init_struct);
+    gpio_init_struct.gpio_pins = MOSI_PIN;
+    gpio_init(MOSI_GPIO_PORT, &gpio_init_struct);
+    miso_pull_set(miso_pull);
+    sck_cmd  = pin_read(SCK_GPIO_PORT, SCK_PIN);
+    mosi_cmd = pin_read(MOSI_GPIO_PORT, MOSI_PIN);
+}
+
+/** @brief 把 SCK(PA5)/MISO(PA6)/MOSI(PA7) 切到 SPI1 复用（硬件传输用）。 */
+static void pins_spi_mode(void)
+{
+    gpio_init_type gpio_init_struct;
+
+    gpio_pin_mux_config(SCK_GPIO_PORT, GPIO_PINS_SOURCE5, GPIO_MUX_0);
+    gpio_pin_mux_config(MISO_GPIO_PORT, GPIO_PINS_SOURCE6, GPIO_MUX_0);
+    gpio_pin_mux_config(MOSI_GPIO_PORT, GPIO_PINS_SOURCE7, GPIO_MUX_0);
+    gpio_default_para_init(&gpio_init_struct);
+    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
+    gpio_init_struct.gpio_out_type       = GPIO_OUTPUT_PUSH_PULL;
+    gpio_init_struct.gpio_mode           = GPIO_MODE_MUX;
+    gpio_init_struct.gpio_pins           = SCK_PIN | MISO_PIN | MOSI_PIN;
+    gpio_init_struct.gpio_pull           = GPIO_PULL_NONE;
+    gpio_init(GPIOA, &gpio_init_struct);
+}
+
 /** @brief 打印全部引脚状态（st 命令）。 */
 static void status_print(void)
 {
@@ -225,7 +284,10 @@ static void help_print(void)
     (void)SEGGER_RTT_printf(0U, "  miso <up|dn|off>  set MISO pull (PA6)\r\n");
     (void)SEGGER_RTT_printf(0U, "  cs <0-7|a> <0|1>  chip select (0=nCS_1 .. 7=nCS_8)\r\n");
     (void)SEGGER_RTT_printf(0U, "  clk <1-9999>      pulse SCK n times, 10 kHz\r\n");
-    (void)SEGGER_RTT_printf(0U, "  x <0-7> <hex>     spi mode1 xfer, max 4 bytes\r\n");
+    (void)SEGGER_RTT_printf(0U, "  x <0-7> <hex>     bit-bang mode1 xfer, max 4 bytes\r\n");
+    (void)SEGGER_RTT_printf(0U, "  X <0-7> <hex>     SPI1 xfer (prod path), max 4 bytes\r\n");
+    (void)SEGGER_RTT_printf(0U, "  S <0-3> <0-9>     set SPI mode, div 0=DIV_2..9=DIV_1024\r\n");
+    (void)SEGGER_RTT_printf(0U, "  S                 print SPI cfg (default mode1 DIV_128)\r\n");
     (void)SEGGER_RTT_printf(0U, "  x hex: 2-8 chars, rtt input buf limit 16 bytes\r\n");
     (void)SEGGER_RTT_printf(0U, "  e.g. x 0 21090000 -> rx: 21 09 00 00\r\n");
 }
@@ -305,6 +367,16 @@ static uint8_t level_parse(char const* text, uint8_t* level)
     }
     if ( (text[0] == '1') && (text[1] == '\0') ) {
         *level = 1U;
+        return 1U;
+    }
+    return 0U;
+}
+
+/** @brief 解析单字符十进制数 "0".."9"；成功返回 1 并写 *value。 */
+static uint8_t digit_parse(char const* text, uint8_t* value)
+{
+    if ( (text[0] >= '0') && (text[0] <= '9') && (text[1] == '\0') ) {
+        *value = (uint8_t)(text[0] - '0');
         return 1U;
     }
     return 0U;
@@ -426,8 +498,10 @@ static void xfer_run(uint8_t index,
     uint8_t bit_i;
     uint8_t sample;
 
+    /* 实测芯片侧 CS 下降沿滞后约 37 us 且带阈值回弹，建立时间放 100 us
+     * 以盖过慢边沿，验证芯片在 CS 真正生效后是否正常应答。 */
     cs_write(index, 0U);
-    wk_delay_us(10U);
+    wk_delay_us(100U);
     for ( byte_i = 0U; byte_i < len; ++byte_i ) {
         rx[byte_i] = 0U;
         for ( bit_i = 0U; bit_i < 8U; ++bit_i ) {
@@ -445,6 +519,141 @@ static void xfer_run(uint8_t index,
     wk_delay_us(10U);
 }
 
+/** @brief 等待 SPI1 标志置位，每 1 us 轮询一次，超时 10 ms；成功返回 1。 */
+static uint8_t spi_wait_flag(uint32_t flag)
+{
+    uint32_t i;
+
+    for ( i = 0U; i < 10000U; ++i ) {
+        if ( spi_i2s_flag_get(SPI1, flag) != RESET ) {
+            return 1U;
+        }
+        wk_delay_us(1U);
+    }
+    return 0U;
+}
+
+/** @brief 等待 SPI1 标志清零，每 1 us 轮询一次，超时 10 ms；成功返回 1。 */
+static uint8_t spi_wait_flag_clear(uint32_t flag)
+{
+    uint32_t i;
+
+    for ( i = 0U; i < 10000U; ++i ) {
+        if ( spi_i2s_flag_get(SPI1, flag) == RESET ) {
+            return 1U;
+        }
+        wk_delay_us(1U);
+    }
+    return 0U;
+}
+
+/**
+ * @brief 按指定模式/分频初始化 SPI1（S/X 命令共用）。
+ *
+ * @param mode SPI 模式 0..3（CPOL*2+CPHA，与手册 mode 编号一致）。
+ * @param div  分频档 0..9（SPI_MCLK_DIV_2..SPI_MCLK_DIV_1024）。
+ */
+static void spi_cfg_apply(uint8_t mode, uint8_t div)
+{
+    static const spi_clock_polarity_type pol_tab[2] = {
+        SPI_CLOCK_POLARITY_LOW, SPI_CLOCK_POLARITY_HIGH
+    };
+    static const spi_clock_phase_type pha_tab[2] = {
+        SPI_CLOCK_PHASE_1EDGE, SPI_CLOCK_PHASE_2EDGE
+    };
+    static const spi_mclk_freq_div_type div_tab[10] = {
+        SPI_MCLK_DIV_2,    SPI_MCLK_DIV_4,   SPI_MCLK_DIV_8,
+        SPI_MCLK_DIV_16,   SPI_MCLK_DIV_32,  SPI_MCLK_DIV_64,
+        SPI_MCLK_DIV_128,  SPI_MCLK_DIV_256, SPI_MCLK_DIV_512,
+        SPI_MCLK_DIV_1024
+    };
+    spi_init_type spi_init_struct;
+
+    spi_default_para_init(&spi_init_struct);
+    spi_init_struct.transmission_mode      = SPI_TRANSMIT_FULL_DUPLEX;
+    spi_init_struct.master_slave_mode      = SPI_MODE_MASTER;
+    spi_init_struct.frame_bit_num          = SPI_FRAME_8BIT;
+    spi_init_struct.first_bit_transmission = SPI_FIRST_BIT_MSB;
+    spi_init_struct.mclk_freq_division     = div_tab[div];
+    spi_init_struct.clock_polarity         = pol_tab[(mode >> 1) & 1U];
+    spi_init_struct.clock_phase            = pha_tab[mode & 1U];
+    spi_init_struct.cs_mode_selection      = SPI_CS_SOFTWARE_MODE;
+    spi_init(SPI1, &spi_init_struct);
+    spi_enable(SPI1, TRUE);
+
+    spi_cfg_mode  = mode;
+    spi_cfg_div   = div;
+    spi_cfg_valid = 1U;
+}
+
+/** @brief 打印 SPI1 当前配置（S 命令）。 */
+static void spi_cfg_print(void)
+{
+    (void)SEGGER_RTT_printf(0U, "spi mode=%u div=2^%u clk=%u kHz\r\n",
+                            (unsigned)spi_cfg_mode,
+                            (unsigned)(spi_cfg_div + 1U),
+                            (unsigned)(120000UL >> (spi_cfg_div + 1U)));
+}
+
+/**
+ * @brief 走 SPI1 外设发一次事务（X 命令），传输循环与 sig24131_board.c 一致。
+ *
+ * CS 建立时间 200 us 与生产固件 CS_SETUP_DELAY_US 相同；字节循环为等
+ * TDBE -> 写数据寄存器 -> 等 RDBF -> 读数据寄存器，帧前清空 RX 残留、
+ * 帧尾等 BF 清零再放片选，与生产固件 spi_transfer() 同款。SPI1 未配置时
+ * 先套用生产同款默认（mode1、DIV_128）。传输结束把引脚切回 GPIO 并归
+ * 闲置位。
+ *
+ * @param index 片选序号。
+ * @param tx    发送字节流。
+ * @param rx    接收字节流输出。
+ * @param len   字节数。
+ * @return 全部传输成功返回 1；标志超时返回 0。
+ */
+static uint8_t hw_xfer_run(uint8_t index,
+                           uint8_t const* tx,
+                           uint8_t* rx,
+                           uint8_t len)
+{
+    uint8_t i;
+    uint8_t ok;
+
+    ok = 1U;
+    if ( spi_cfg_valid == 0U ) {
+        spi_cfg_apply(1U, 6U); /* 生产同款：mode1、DIV_128 = 937.5 kHz。 */
+    }
+    pins_spi_mode();
+    /* 清掉上一帧残留的接收字节，否则读窗口整体错后一个字节。 */
+    while ( spi_i2s_flag_get(SPI1, SPI_I2S_RDBF_FLAG) != RESET ) {
+        (void)spi_i2s_data_receive(SPI1);
+    }
+    cs_write(index, 0U);
+    /* 盖过芯片侧 CS 慢斜坡与阈值回弹（约 37 us），回弹会让芯片 SPI 接口
+     * 中途复位、位计数错位；位拍 100 us 实测可盖住，这里取 200 us 留余量。 */
+    wk_delay_us(200U);
+    for ( i = 0U; i < len; ++i ) {
+        if ( spi_wait_flag(SPI_I2S_TDBE_FLAG) == 0U ) {
+            ok = 0U;
+            break;
+        }
+        spi_i2s_data_transmit(SPI1, tx[i]);
+        if ( spi_wait_flag(SPI_I2S_RDBF_FLAG) == 0U ) {
+            ok = 0U;
+            break;
+        }
+        rx[i] = (uint8_t)spi_i2s_data_receive(SPI1);
+    }
+    /* 等移位器空闲再放片选，末字节的时钟不能落在 CS 之后。 */
+    if ( spi_wait_flag_clear(SPI_I2S_BF_FLAG) == 0U ) {
+        ok = 0U;
+    }
+    cs_write(index, 1U);
+    pins_gpio_mode();
+    sck_write(0U);
+    mosi_write(0U);
+    return ok;
+}
+
 /** @brief 执行一条以 NUL 结尾的命令行。 */
 static void cmd_exec(char* line)
 {
@@ -455,6 +664,8 @@ static void cmd_exec(char* line)
     uint8_t all;
     uint8_t len;
     uint8_t i;
+    uint8_t mode;
+    uint8_t div;
     uint32_t pulses;
     uint8_t tx[XFER_MAX_BYTES];
     uint8_t rx[XFER_MAX_BYTES];
@@ -462,6 +673,8 @@ static void cmd_exec(char* line)
     index = 0U;
     all = 0U;
     level = 0U;
+    mode = 0U;
+    div = 0U;
     pulses = 0U;
 
     n = line_split(line, tok, 3U);
@@ -599,6 +812,47 @@ static void cmd_exec(char* line)
         }
         xfer_run(index, tx, rx, len);
         rx_print(rx, len);
+        return;
+    }
+    if ( str_eq(tok[0], "X") != 0U ) {
+        if ( (n != 3U) || (cs_arg_parse(tok[1], &index, &all) == 0U)
+             || (all != 0U) ) {
+            error_print();
+            return;
+        }
+        if ( index >= BOARD_CHANNEL_COUNT ) {
+            error_print();
+            return;
+        }
+        len = hex_parse(tok[2], tx, XFER_MAX_BYTES);
+        if ( len == 0U ) {
+            error_print();
+            return;
+        }
+        if ( hw_xfer_run(index, tx, rx, len) == 0U ) {
+            (void)SEGGER_RTT_printf(0U, "spi timeout\r\n");
+            return;
+        }
+        rx_print(rx, len);
+        return;
+    }
+    if ( str_eq(tok[0], "S") != 0U ) {
+        if ( n == 1U ) {
+            if ( spi_cfg_valid == 0U ) {
+                (void)SEGGER_RTT_printf(0U, "spi not configured\r\n");
+            } else {
+                spi_cfg_print();
+            }
+            return;
+        }
+        if ( (n != 3U) || (digit_parse(tok[1], &mode) == 0U)
+             || (digit_parse(tok[2], &div) == 0U) || (mode > 3U)
+             || (div > 9U) ) {
+            error_print();
+            return;
+        }
+        spi_cfg_apply(mode, div);
+        spi_cfg_print();
         return;
     }
 
