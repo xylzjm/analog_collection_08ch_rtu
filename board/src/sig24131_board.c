@@ -7,6 +7,12 @@
 /** @brief SPI 标志超时，单位为板级节拍毫秒。 */
 #define SPI_TRANSFER_TIMEOUT_TICKS 10U
 
+/** @brief 片选拉低到首字节时钟的建立时间。
+ *  手册 t8 只要求 50 ns，但实测芯片侧 CS 下降沿滞后约 37 us 且带阈值回弹；
+ *  回弹期间芯片 SPI 接口被反复复位，响应位计数错位（读回逐次滑窗乱码）。
+ *  位拍实测 100 us 可盖过回弹，这里取 200 us 留余量。 */
+#define CS_SETUP_DELAY_US 200U
+
 /** @brief 一个 SIG24131 器件的片选绑定。 */
 typedef struct {
     gpio_type* cs_gpio_port;
@@ -35,12 +41,28 @@ static const cs_binding_t cs_bindings[BOARD_CHANNEL_COUNT] = {
 
 static sig24131_t devices[BOARD_CHANNEL_COUNT];
 
-static sig24131_status_t wait_flag(uint32_t flag)
+/** @brief 等 SPI 标志置位，超时返回 SIG24131_ERR_IO。 */
+static sig24131_status_t wait_flag_set(uint32_t flag)
 {
     uint32_t start_tick;
 
     start_tick = board_tick_get();
     while ( spi_i2s_flag_get(SPI1, flag) == RESET ) {
+        if ( (uint32_t)(board_tick_get() - start_tick)
+             >= SPI_TRANSFER_TIMEOUT_TICKS ) {
+            return SIG24131_ERR_IO;
+        }
+    }
+    return SIG24131_OK;
+}
+
+/** @brief 等 SPI 标志清零，超时返回 SIG24131_ERR_IO。 */
+static sig24131_status_t wait_flag_clear(uint32_t flag)
+{
+    uint32_t start_tick;
+
+    start_tick = board_tick_get();
+    while ( spi_i2s_flag_get(SPI1, flag) != RESET ) {
         if ( (uint32_t)(board_tick_get() - start_tick)
              >= SPI_TRANSFER_TIMEOUT_TICKS ) {
             return SIG24131_ERR_IO;
@@ -62,15 +84,21 @@ static sig24131_status_t spi_transfer(void* ctx,
         return SIG24131_ERR_ARG;
     }
 
+    /* 清掉上一帧残留的接收字节：否则首次读取到残留值后，整帧的读窗口错后
+     * 一个字节，末字节也发不出去（4 字节帧只出 24 个时钟）。 */
+    while ( spi_i2s_flag_get(SPI1, SPI_I2S_RDBF_FLAG) != RESET ) {
+        (void)spi_i2s_data_receive(SPI1);
+    }
+
     for ( index = 0U; index < len; ++index ) {
-        status = wait_flag(SPI_I2S_TDBE_FLAG);
+        status = wait_flag_set(SPI_I2S_TDBE_FLAG);
         if ( status != SIG24131_OK ) {
             return status;
         }
 
         spi_i2s_data_transmit(SPI1, tx[index]);
 
-        status = wait_flag(SPI_I2S_RDBF_FLAG);
+        status = wait_flag_set(SPI_I2S_RDBF_FLAG);
         if ( status != SIG24131_OK ) {
             return status;
         }
@@ -78,7 +106,8 @@ static sig24131_status_t spi_transfer(void* ctx,
         rx[index] = (uint8_t)spi_i2s_data_receive(SPI1);
     }
 
-    return SIG24131_OK;
+    /* 等移位器空闲再释放片选，否则末字节的时钟落在 CS 之后被截断。 */
+    return wait_flag_clear(SPI_I2S_BF_FLAG);
 }
 
 static sig24131_status_t cs_assert(void* ctx)
@@ -90,6 +119,8 @@ static sig24131_status_t cs_assert(void* ctx)
         return SIG24131_ERR_ARG;
     }
     gpio_bits_reset(cs->cs_gpio_port, cs->cs_pin);
+    /* 等片选在芯片脚上真正落下再开时钟（见 CS_SETUP_DELAY_US）。 */
+    wk_delay_us(CS_SETUP_DELAY_US);
     return SIG24131_OK;
 }
 

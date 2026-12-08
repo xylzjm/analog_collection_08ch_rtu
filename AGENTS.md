@@ -29,7 +29,7 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 - 只能通过 EIDE 构建：VS Code 任务 `build`、`rebuild`、`clean`、`flash`、
   `build and flash`，或使用项目 uid `2b2c107904df4cdb1e97e57d6947db29` 的 EIDE MCP
   工具（`rebuild` 是可靠的全量检查）。
-- 一次干净构建是 65 个 C 文件 + 1 个汇编文件，ROM 51.65/60 KB（86.1 %），RAM
+- 一次干净构建是 65 个 C 文件 + 1 个汇编文件，ROM 52.14/60 KB（86.9 %），RAM
   9.28/16 KB。`-O1` 是有意为之：在 `-O0` 下完整 QP 运行时加上 FlashDB KV 层大约
   需要 70 KB，装不下。把 ROM 余量当作稀缺资源。
 - 烧录时绝不要整片擦除：最后 4 KB（`0x0800F000..0x0800FFFF`）存放 `fdb_kvdb`
