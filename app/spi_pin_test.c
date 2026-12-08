@@ -598,7 +598,7 @@ static void spi_cfg_print(void)
 /**
  * @brief 走 SPI1 外设发一次事务（X 命令），传输循环与 sig24131_board.c 一致。
  *
- * CS 建立时间 200 us 与生产固件 CS_SETUP_DELAY_US 相同；字节循环为等
+ * CS 建立时间 100 us 与生产固件 CS_SETUP_DELAY_US 相同；字节循环为等
  * TDBE -> 写数据寄存器 -> 等 RDBF -> 读数据寄存器，帧前清空 RX 残留、
  * 帧尾等 BF 清零再放片选，与生产固件 spi_transfer() 同款。SPI1 未配置时
  * 先套用生产同款默认（mode1、DIV_128）。传输结束把引脚切回 GPIO 并归
@@ -629,8 +629,8 @@ static uint8_t hw_xfer_run(uint8_t index,
     }
     cs_write(index, 0U);
     /* 盖过芯片侧 CS 慢斜坡与阈值回弹（约 37 us），回弹会让芯片 SPI 接口
-     * 中途复位、位计数错位；位拍 100 us 实测可盖住，这里取 200 us 留余量。 */
-    wk_delay_us(200U);
+     * 中途复位、位计数错位；位拍 100 us 实测可盖住，这里取 100 us 与生产同步。 */
+    wk_delay_us(100U);
     for ( i = 0U; i < len; ++i ) {
         if ( spi_wait_flag(SPI_I2S_TDBE_FLAG) == 0U ) {
             ok = 0U;
