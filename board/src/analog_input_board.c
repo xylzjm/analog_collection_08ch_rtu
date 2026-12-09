@@ -5,8 +5,6 @@
 #include "at32f421_wk_config.h"
 #include "wk_system.h"
 
-#include "elog.h"
-
 static analog_input_status_t map_status(sig24131_status_t status)
 {
     switch ( status ) {
@@ -184,7 +182,6 @@ static analog_input_status_t configure(analog_input_t* self,
     analog_input_board_t* instance;
     sig24131_config_t adc;
     sig24131_data_rate_t data_rate;
-    sig24131_status_t raw;
     analog_input_status_t status;
     uint32_t rate_millihz;
 
@@ -196,15 +193,11 @@ static analog_input_status_t configure(analog_input_t* self,
 
     /* 本板规格上限为 100 Hz，尽管 SIG24131 可以更高。 */
     if ( rate_millihz > ANALOG_INPUT_BOARD_MAX_SAMPLE_RATE_MILLIHZ ) {
-        elog_warn("ai_board", "ch%u cfg reject: rate=%u mHz",
-                  (unsigned)instance->channel, (unsigned)rate_millihz);
         return ANALOG_INPUT_ERR_UNSUPPORTED;
     }
 
     if ( sig24131_data_rate_from_millihz(rate_millihz, &data_rate)
          != SIG24131_OK ) {
-        elog_warn("ai_board", "ch%u cfg reject: rate=%u mHz",
-                  (unsigned)instance->channel, (unsigned)rate_millihz);
         return ANALOG_INPUT_ERR_UNSUPPORTED;
     }
 
@@ -214,13 +207,9 @@ static analog_input_status_t configure(analog_input_t* self,
     /* 先切换开关：写 CONF1 会重新启动转换。 */
     set_front_end(instance, config->type);
 
-    /* 原始码在 map_status 归并前捕获：ERR_IO 与 ERR_VERIFY 必须可区分。 */
-    raw    = sig24131_write_config(instance->device, &adc);
-    status = map_status(raw);
+    status = map_status(sig24131_write_config(instance->device, &adc));
     if ( status != ANALOG_INPUT_OK ) {
         /* 器件可能只持有部分配置；丢弃已缓存的配置。 */
-        elog_error("ai_board", "ch%u cfg write fail: sig=%d",
-                   (unsigned)instance->channel, (int)raw);
         mark_unconfigured(self);
         return status;
     }
@@ -275,7 +264,6 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
     analog_input_board_t* instance;
     sig24131_config_t adc;
     sig24131_data_rate_t data_rate;
-    sig24131_status_t raw;
     analog_input_status_t status;
 
     instance = (analog_input_board_t*)self;
@@ -295,12 +283,8 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
     fill_break_config(&adc, self->config.type);
     adc.data_rate = data_rate;
 
-    /* 原始码在 map_status 归并前捕获：ERR_IO 与 ERR_VERIFY 必须可区分。 */
-    raw    = sig24131_write_config(instance->device, &adc);
-    status = map_status(raw);
+    status = map_status(sig24131_write_config(instance->device, &adc));
     if ( status != ANALOG_INPUT_OK ) {
-        elog_error("ai_board", "ch%u brk on write fail: sig=%d",
-                   (unsigned)instance->channel, (int)raw);
 
         mark_unconfigured(self);
         return status;
@@ -317,7 +301,6 @@ static analog_input_status_t disable_break_detection(analog_input_t* self,
     analog_input_board_t* instance;
     sig24131_config_t adc;
     sig24131_data_rate_t data_rate;
-    sig24131_status_t raw;
     analog_input_status_t status;
 
     instance = (analog_input_board_t*)self;
@@ -333,12 +316,8 @@ static analog_input_status_t disable_break_detection(analog_input_t* self,
     fill_config(&adc, self->config.type);
     adc.data_rate = data_rate;
 
-    /* 原始码在 map_status 归并前捕获：ERR_IO 与 ERR_VERIFY 必须可区分。 */
-    raw    = sig24131_write_config(instance->device, &adc);
-    status = map_status(raw);
+    status = map_status(sig24131_write_config(instance->device, &adc));
     if ( status != ANALOG_INPUT_OK ) {
-        elog_error("ai_board", "ch%u brk off write fail: sig=%d",
-                   (unsigned)instance->channel, (int)raw);
         mark_unconfigured(self);
         return status;
     }
