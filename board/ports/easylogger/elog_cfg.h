@@ -61,9 +61,11 @@
 #define ELOG_COLOR_DEBUG   (F_GREEN B_NULL S_NORMAL)
 #define ELOG_COLOR_VERBOSE (F_BLUE B_NULL S_NORMAL)
 
-/** @brief 在格式化输出中启用文件、函数和行号字段。 */
-#define ELOG_FMT_USING_FUNC
-#define ELOG_FMT_USING_DIR
-#define ELOG_FMT_USING_LINE
+/* 输出格式不带文件、函数和行号字段：elog.h 按 #ifdef 判定，赋 0 不生效，
+ * 必须注释掉（全工程省约 0.86 KB ROM，既定约定）：
+ *   #define ELOG_FMT_USING_FUNC
+ *   #define ELOG_FMT_USING_DIR
+ *   #define ELOG_FMT_USING_LINE
+ */
 
 #endif

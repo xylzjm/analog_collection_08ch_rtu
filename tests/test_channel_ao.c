@@ -172,6 +172,11 @@ static void scenario_begin(void)
         (void)QTimeEvt_disarm(&ao.te_sample);
         (void)QTimeEvt_disarm(&ao.te_settle);
         (void)QTimeEvt_disarm(&ao.te_break);
+        /* 先全撤防再 tick(1U)，顺序不能反——有 armed 定时器推拍可能投递
+         * 事件撞满队列断言。推拍让 QTimeEvt_tick_() 摘链撤防节点：QP 撤防
+         * 不摘链，而重 ctor 会清链接标志与 next，链表残留时重 arm 同一定时
+         * 器会把暂存链串成自环，节拍扫描死循环。 */
+        tick(1U);
         QActive_unregister_(Q_ACTIVE_UPCAST(&ao));
     }
     if ( rec_started != 0U ) {

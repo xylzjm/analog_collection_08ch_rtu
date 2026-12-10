@@ -15,7 +15,7 @@ tests/                  宿主测试装置（run_host_tests.ps1 统一纳管）
 ```
 
 - `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`，码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；遥测值即滤波后工程值）。
-- `tests/`：9 个宿主测试可执行（`test_reg_map`、`test_modbus_data`、`test_channel_ao`、`test_cold_junction_ao`、`test_modbus_ao`、`test_boot`、`test_analog_input_convert`、`test_channel_filter`、`test_channel_filter_disabled`）与设备假件（`tests/stubs/`）。测试链接真实 QP/C 源码（经 `tests/stubs/qp_port.h` 宿主端口，共享固件 `qp_config.h`），用事件注入与 tick 注入驱动真实 dispatch；假件只存在于设备边缘（analog_input 六槽 ops、tmp75 传输、Modbus 线路/定时器/临界区）与 FlashDB 链接边界（`fdb_fake`，以真实厂商头文件编译、链接期替换四个 FlashDB 入口）。`tests/run_host_tests.ps1` 编译并运行全部仓库内宿主测试。
+- `tests/`：11 个宿主测试可执行，按 `-Suite fast|boot|deep|log|full` 分层（默认 `fast` 为日常迭代门禁：应用层状态机 + 纯逻辑；`boot` 启动集成、`deep` 深水区用例、`log` 日志白盒用例、`full` 全部）：`test_reg_map`、`test_modbus_data`、`test_channel_ao`、`test_channel_ao_log`、`test_channel_ao_log_throttle`、`test_cold_junction_ao`、`test_modbus_ao`、`test_boot`、`test_analog_input_convert`、`test_channel_filter`、`test_channel_filter_disabled`（其中 `test_channel_ao_log`/`test_channel_ao_log_throttle` 是同一测试源的两个构建——N=1 全量档与 N=3 节流档）与设备假件（`tests/stubs/`）。测试链接真实 QP/C 源码（经 `tests/stubs/qp_port.h` 宿主端口，共享固件 `qp_config.h`），用事件注入与 tick 注入驱动真实 dispatch；假件只存在于设备边缘（analog_input 六槽 ops、tmp75 传输、Modbus 线路/定时器/临界区）与 FlashDB 链接边界（`fdb_fake`，以真实厂商头文件编译、链接期替换四个 FlashDB 入口）。`tests/run_host_tests.ps1` 分层编译并运行仓库内宿主测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，宿主测试不影响 ROM/RAM。
 - `board/`：时钟、外设、SysTick/NVIC 与板级设备对象；不初始化日志、不在 `board_init()` 内打开 FlashDB。
 - `board/ports/`：SEGGER RTT、EasyLogger、FlashDB/FAL、QP 的移植代码。
 - `board/vendor_wk/`：WorkBench 生成代码，保留其原始注释。
@@ -56,7 +56,8 @@ elog_* / FDB_PRINT / printf
 - RTT up channel 0，1 KB 缓冲区，`SEGGER_RTT_MODE_NO_BLOCK_SKIP`。
 - 缓冲区不足时整行丢弃；没有 RTT 主机读取时日志不能作为唯一证据。
 - `printf` 通过 `fputc()` 逐字节重定向到 RTT，仅作兜底；高频日志使用 EasyLogger。
-- EasyLogger 行缓冲 256 B，输出级别 `ELOG_LVL_DEBUG`，格式 `LVL | TAG`，不开异步、缓冲和颜色。
+- EasyLogger 行缓冲 256 B，输出级别 `ELOG_LVL_DEBUG`，格式 `LVL | TAG`，不开异步、缓冲和颜色；输出不含文件/函数/行号字段（`elog_cfg.h` 注释掉 `ELOG_FMT_USING_*`，全工程省约 0.86 KB ROM）。
+- 标签约定：`channel_ao`（状态/错误类）、`ch_meas`（采样三值与 1 Hz 统计窗）、`modbus_ao`、`board`；日志格式串一律英文 ASCII，RTT Viewer 以 Latin-1 显示。channel_ao 的日志点清单、统计窗字段与 val 读法见 `docs/ao/channel_ao.md` 第 9 节。
 - `elog_cfg.h` 必须位于 EasyLogger 中间件 include 目录之前，否则会使用模板配置。
 - 当前约定不在中断上下文打日志；`elog_port_output_lock/unlock` 为空，多任务或 ISR 日志需要补临界区。
 - FlashDB 的 `FDB_PRINT` 直接转到 `elog_raw()`，因此 FlashDB 一条日志可能分成多次 RTT 写入。
@@ -135,6 +136,16 @@ elog_* / FDB_PRINT / printf
 - 本板采样率上限 100 Hz（`ANALOG_INPUT_BOARD_MAX_SAMPLE_RATE_MILLIHZ`，即 `ANALOG_INPUT_BOARD_RATE_100_HZ`）：SIG24131 本身可到 9.6 kHz，但前端切换、8 通道轮询和遥测链路都按 100 Hz 设计，更高速率由 `analog_input_configure()` 返回 `ANALOG_INPUT_ERR_UNSUPPORTED`。
 - 速率单位 mHz，可用档位 2.5 Hz 至 100 Hz，见 `ANALOG_INPUT_BOARD_RATE_*`。
 - 热电偶断线检测使用 burnout 电流；PT100 通过参考电阻电压判断断线/断激励/断回流。
+- 热电偶开路（burnout）机理与限制：BCS 烧毁源是 1 µA 对管，手册承诺开路读正满量程，
+  但模块小板输入级无泄放电阻（V2.1 网表），传感器线经 1K 串阻进 ADC，唯一直流钳位
+  是 D1/D2/D3（1N5819WS 肖特基，阳极在芯片 IDAC1/IDAC2/VBIAS 引脚、阴极在传感器
+  线）——PT100 激励与 TC 输入偏置（vbias_enable=1）经它们注入。钳位决定开路到不了
+  满量程（台架实测约 1178000 码 ≈ 351 mV＝两侧钳位电平之和，疑受焊接问题污染、
+  待复测），现行阈值 0x600000 越不过它，开路不判线是已知行为；重定标候选 0x060000
+  （介于完好回路热电动势上界 256355 码与开路单端接地约 587000 码之间），待复测后
+  落地。脆弱性：开路码是二极管/偏置钳位电平（Vf ≈ −2 mV/°C）随温度下漂，全装配与
+  宽温须复测各通道基线；治本是断线检测时断开二极管注入网络（或隔离传感器线）让
+  烧毁源按手册拉满量程，或改用 IDAC 注入加大信号。
 
 ### Modbus RTU
 
@@ -174,7 +185,7 @@ elog_* / FDB_PRINT / printf
 ## 构建
 
 - IDE：EIDE
-- 编译器：ARMCLANG 6，C99，`-O1`（2026-11 定夺：QP 运行时与 FlashDB KV 层全量链接后 `-O0` 需约 70 KB ROM，超出 60 KB 可用区；`-O1` 实测 51.39 KB（85.7%），纯逻辑语义仍由宿主 gcc 测试守护）
+- 编译器：ARMCLANG 6，C99，`-O1`（2026-11 定夺：QP 运行时与 FlashDB KV 层全量链接后 `-O0` 需约 70 KB ROM，超出 60 KB 可用区；`-O1` 实测 52.46 KB（87.4%，实时资源基线以 AGENTS.md 为准），纯逻辑语义仍由宿主 gcc 测试守护）
 - 运行库：microlib
 - 调试构建定义：`AT32F421C8T7`
 - include 顺序要求：`board/ports/easylogger` 必须早于 `../middleware/EasyLogger/easylogger/inc`

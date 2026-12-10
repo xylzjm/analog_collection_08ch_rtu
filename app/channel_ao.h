@@ -28,6 +28,49 @@ extern "C" {
 /** @brief 断线检查周期，单位 tick（3 s）。 */
 #define CHANNEL_AO_BREAK_WINDOW_MS 3000U
 
+/**
+ * @brief 采样值日志总开关：0 时编译裁剪每样点与统计窗输出。
+ *
+ * 错误与状态日志不受它控制。
+ */
+#ifndef CHANNEL_AO_LOG_MEAS
+#define CHANNEL_AO_LOG_MEAS 1
+#endif
+
+/** @brief 每通道日志输出掩码，bit 0 = ch0（0 基）；1 = 输出。 */
+#ifndef CHANNEL_AO_LOG_MASK
+#define CHANNEL_AO_LOG_MASK 0xFFU
+#endif
+
+/** @brief 采样值日志节流：每 N 样点输出一行；1 = 每样点全量。 */
+#ifndef CHANNEL_AO_LOG_MEAS_N
+#define CHANNEL_AO_LOG_MEAS_N 1
+#endif
+
+/**
+ * @brief 统计窗容量（样点数）；到顶即停止入窗，绝不回绕。
+ *
+ * 255 × 2^23 < 2^31：窗内码值（24 位有符号域）的累加和恒在 int32 内。
+ */
+#define CHANNEL_AO_LOG_WIN_MAX 255U
+
+/**
+ * @brief AoChannel 日志状态：只被日志专区读写，改配时整体清零。
+ */
+typedef struct {
+    int32_t raw_min;     /**< 窗内滤波前码最小值（win_n 归零后首样点播种）。 */
+    int32_t raw_max;     /**< 窗内滤波前码最大值。 */
+    int32_t raw_sum;     /**< 窗内滤波前码累加和。 */
+    int32_t filt_min;    /**< 窗内滤波后码最小值。 */
+    int32_t filt_max;    /**< 窗内滤波后码最大值。 */
+    int32_t filt_sum;    /**< 窗内滤波后码累加和。 */
+    int32_t cjc_mc;      /**< 上次记录的冷端温度，mC（变更检测；INT32_MIN = 哨兵未记录）。 */
+    uint16_t win_n;      /**< 窗内样点计数，封顶 CHANNEL_AO_LOG_WIN_MAX。 */
+    uint16_t tick_n;     /**< 采样日志节流计数，到 CHANNEL_AO_LOG_MEAS_N 归零。 */
+    uint8_t read_streak; /**< 连续读失败计数，饱和 255。 */
+    uint8_t cjc_valid;   /**< 上次记录的冷端有效性（变更检测）。 */
+} channel_ao_log_t;
+
 /** @brief AoChannel 活动对象。 */
 typedef struct {
     QActive super;         /**< 活动对象基类。 */
@@ -38,6 +81,7 @@ typedef struct {
     ch_config_t cfg;       /**< 生效配置。 */
     ch_config_t pending;   /**< 等待 APPLY_SIG 的配置。 */
     channel_filter_t filt; /**< 码值软件滤波状态（中值-3 + EMA）。 */
+    channel_ao_log_t log;  /**< 日志状态（仅日志专区读写）。 */
     float cjc_temp;        /**< 缓存的冷端温度。 */
     float last_value;      /**< 最近发布的值（故障时冻结）。 */
     uint32_t settle_ms;    /**< 下一次进入 Settling 的延迟。 */

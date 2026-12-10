@@ -29,8 +29,8 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 - 只能通过 EIDE 构建：VS Code 任务 `build`、`rebuild`、`clean`、`flash`、
   `build and flash`，或使用项目 uid `2b2c107904df4cdb1e97e57d6947db29` 的 EIDE MCP
   工具（`rebuild` 是可靠的全量检查）。
-- 一次干净构建是 65 个 C 文件 + 1 个汇编文件，ROM 51.72/60 KB（86.2 %），RAM
-  9.28/16 KB。`-O1` 是有意为之：在 `-O0` 下完整 QP 运行时加上 FlashDB KV 层大约
+- 一次干净构建是 65 个 C 文件 + 1 个汇编文件，ROM 52.46/60 KB（87.4 %），RAM
+  9.56/16 KB。`-O1` 是有意为之：在 `-O0` 下完整 QP 运行时加上 FlashDB KV 层大约
   需要 70 KB，装不下。把 ROM 余量当作稀缺资源。
 - 烧录时绝不要整片擦除：最后 4 KB（`0x0800F000..0x0800FFFF`）存放 `fdb_kvdb`
   参数分区，而 ROM 只链接到 60 KB（`0xF000`）。
@@ -133,22 +133,67 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 ## 验证改动
 
 1. EIDE rebuild 必须成功。
-2. 在仓库根目录运行主机测试：`pwsh tests/run_host_tests.ps1`（`-KeepExe` 保留可执行
-   文件）。gcc 必须在 PATH 上；脚本会回退到 `C:\Users\HP\mingw64\bin\gcc.exe`，
-   否则抛错。脚本逐个编译并运行每个测试；新增测试必须加入它的 `$tests` 表。
-   `tests/stubs` 必须保持在包含顺序的首位，这样主机的 `qp_port.h`、`elog.h` 和
-   `fdb_cfg.h` 影子才能优先于固件头文件。
-   - 九个可执行文件，全部位于 `tests/`（扁平）：`test_reg_map`（纯映射）、
-     `test_modbus_data`（直接通过数据空间回调、在 `fdb_fake` 介质上驱动的写事务与
-     持久化，不经帧；同时在 `test_fake_medium()` 中固定假实现自身的契约）、
-     `test_channel_ao` 与 `test_modbus_ao`（事件/节拍注入的 AO 测试）、
-     `test_cold_junction_ao`（基于 `tmp75_port_fake` 的冷端心跳、故障冻结与恢复）、
-     `test_boot`（启动集成；接受场景参数 1 或 2，因为 QP 注册表不会在同一进程内
-     重建两次）、`test_analog_input_convert`（`board/inc/analog_input_convert.h`
-     中仅头文件的转换公式，对照手工推导的电气锚点，不链接 QP，不含板级编译单元）
-     以及 `test_channel_filter`（`channel_filter` 纯模块：毛刺抹除、阶跃落定、
-     α 边界、量化界、复位重填、仿射交换性；`test_channel_filter_disabled` 是同一
-     源以 `-DCHANNEL_FILTER_ENABLE=0` 编译的直通变体）。
+2. 在仓库根目录按分层运行主机测试：`pwsh tests/run_host_tests.ps1`
+   （`-Suite fast|boot|deep|log|full` 选层，默认 `fast`；`-KeepExe` 保留可执行
+   文件；`-Clean` 清空共享对象缓存）。gcc 须在 PATH 上；脚本会回退到
+   `C:\Users\HP\mingw64\bin\gcc.exe`，否则抛错。脚本逐个编译并运行所选层的每个
+   测试，并报告每个测试的编译/运行耗时；新增测试必须加入它的 `$tests` 表并标注
+   `Suite` 归属。`tests/stubs` 须保持在包含顺序的首位，这样主机的 `qp_port.h`、
+   `elog.h` 和 `fdb_cfg.h` 影子才能优先于固件头文件。共享对象只编译一次，进
+   `build/host/obj/`（`-MMD -MP` 依赖文件按时间戳失效）：每个测试只编译自己的
+   测试 TU 并链接共享对象，改一个 `.c` 之后只重编受影响的对象并重链相关 exe。
+   改脚本的编译选项、包含路径或 TU Extra 后必须 `-Clean`：缓存键不含编译选项，
+   旧对象/旧 exe 不会自动失效，不清理会假通过。特例：
+   `test_channel_ao_log` 系列是白盒 `#include "channel_ao.c"`，不链共享
+   `channel_ao.o`，其 `-D` 只作用于测试 TU；`test_channel_filter_disabled` 的
+   `channel_filter.c` 与测试源都要 `-DCHANNEL_FILTER_ENABLE=0` 变体（独立对象）。
+   - 分层含义：`fast` 是日常迭代门禁（应用层状态机的 3 个 AO 测试 + 4 个纯逻辑
+     测试），`boot` 是启动集成，`deep` 是重的深水区用例，`log` 是日志白盒用例，
+     `full` 是全部 11 个可执行。
+   - 触发表（多域取并集；拿不准一律 `full`）：
+
+     | 改动路径 | 跑什么 |
+     | --- | --- |
+     | `app/channel_ao.*` 状态机/事件/滤波调用 | `-Suite fast` |
+     | `app/channel_ao.*` 日志语句或 log 字段 | `-Suite log` |
+     | `app/channel_ao.*` 事件契约/订阅/构造 | `-Suite boot` |
+     | `app/channel_filter.*` | `test_channel_filter`＋`_disabled`＋`test_channel_ao`，即 `-Suite fast` |
+     | `app/cold_junction_ao.*` | `test_cold_junction_ao`（`-Suite fast`）；启动/构造/事件再加 `-Suite boot` |
+     | `app/modbus_ao.*` | `test_modbus_ao`（`-Suite fast`）；帧级写语义已在 fast，持久化/回调级直驱再加 `-Suite deep`；启动加载/队列再加 `-Suite boot` |
+     | `app/reg_map.*` | `test_reg_map`＋`test_modbus_ao`（`-Suite fast`）；语义牵连再加 `-Suite deep`、`-Suite boot` |
+     | `app/app.h` | `-Suite fast` 全部＋`-Suite boot` |
+     | `app/main.c` | `-Suite boot` |
+     | `board/inc/analog_input_convert.h`、`../library` 的 analog_input_math | `test_analog_input_convert`（`-Suite fast`） |
+     | `board_config.h` | EIDE rebuild＋目标板（宿主固定 8 位置，不覆盖 SKU） |
+     | `board/src/**`、`board/ports/**` | rebuild＋上板，不跑宿主 |
+     | `board/vendor_wk/**` 生成代码 | rebuild |
+     | `docs/**`、`README`、纯注释 | 不跑 |
+     | `tests/**`、`tests/stubs/**`、`run_host_tests.ps1` | `-Suite full` |
+     | `../middleware/qp/**`、`../library/**` | `-Suite full` |
+     | 发版/合并前/拿不准 | `-Suite full` |
+
+   - 一句话纪律：日常迭代 → `-Suite fast`；提交涉及 `app/` → `fast`＋`boot`，
+     改日志语句再加 `log`；
+     合并/发版/改测试装置 → `-Suite full`；只改文档/生成代码/板级端口 → 不跑宿主。
+   - 十一个可执行文件，全部位于 `tests/`（扁平），按层归属：
+     - `fast`（日常门禁，7 个）：`test_reg_map`（纯映射）、`test_analog_input_convert`
+       （`board/inc/analog_input_convert.h` 中仅头文件的转换公式，对照手工推导的
+       电气锚点，不链接 QP，不含板级编译单元）、`test_channel_filter`（`channel_filter`
+       纯模块：毛刺抹除、阶跃落定、α 边界、量化界、复位重填、仿射交换性；
+       `test_channel_filter_disabled` 是同一源以 `-DCHANNEL_FILTER_ENABLE=0` 编译的
+       直通变体）、`test_channel_ao`（事件/节拍注入的 AO 测试）、
+       `test_cold_junction_ao`（基于 `tmp75_port_fake` 的冷端心跳、故障冻结与恢复）
+       与 `test_modbus_ao`（事件/节拍注入的 AO 测试，帧级写流水线；含四类写语义
+       断言：NaN/±Inf 校准值与速率码 13 被 EX 03 拒绝、跨块/跨段写返回 EX 02、
+       寄存器读-改-写只改目标字段）。
+     - `boot`（1 个）：`test_boot`（启动集成；接受场景参数 1 或 2，因为 QP 注册表
+       不会在同一进程内重建两次）。
+     - `deep`（1 个）：`test_modbus_data`（直接通过数据空间回调、在 `fdb_fake` 介质上
+       驱动的写事务与持久化，不经帧；同时在 `test_fake_medium()` 中固定假实现自身的
+       契约）。
+     - `log`（2 个）：`test_channel_ao_log` 与 `test_channel_ao_log_throttle`（应用层
+       日志白盒捕获，同一源两构建：N=1 全量档 / N=3 节流档；测试源 `#include
+       "channel_ao.c"` 并自带 elog 捕获层，逐字断言输出行的级别/标签/文本）。
    - AO 测试把真实的 QP/C 源文件（`../middleware/qp/qpc/src/qf/*` + `qv.c`）链接
      到主机移植层 `tests/stubs/qp_port.h` 上，后者共用固件的 `qp_config.h`；调度
      循环复刻 QV 三元组（`QActive_get_` -> `QASM_DISPATCH` -> `QF_gc`）。三个设备
@@ -156,8 +201,8 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
      之后）和 `modbus_port_fake`（在真实从站核心之后）；`fdb_fake` 在
      `modbus_ao.c` 中真实持久化代码之后的链接缝上替换那四个 FlashDB 入口点（真实
      厂商头文件，链接期假实现）。
-3. 脚本对每个测试打印 `N checks, 0 failures`。`tests/` 在 EIDE 构建之外，因此主机
-   测试说明不了 ROM 或目标板时序。
+3. 脚本对每个测试打印 `N checks, 0 failures`，并报告每个测试的编译/运行耗时。
+   `tests/` 不在 EIDE 构建内：宿主测试不影响 ROM/RAM，也说明不了目标板时序。
 4. `../library` 中的纯逻辑代码在 `<module>/test/*.c` 下有主机测试——自包含的
    `main()` 加一个 `CHECK` 宏，不参与固件构建。目前有四个（`analog_input_math`、
    `i2c_soft`、`modbus_slave` 以及 `tmp75_test.c` 中的 `tmp75`），没有测试集自动

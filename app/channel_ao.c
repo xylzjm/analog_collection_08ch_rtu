@@ -8,6 +8,8 @@
  * Unconfigured 并在那里被忽略。
  */
 
+#include <string.h>
+
 #include "channel_ao.h"
 
 #include "analog_input_board.h"
@@ -142,13 +144,321 @@ static void publish_applied(channel_ao_t* me)
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }
 
+/*----------------------------------------------------------------------------*/
+/* 应用层日志                                                                 */
+/*----------------------------------------------------------------------------*/
+
+/* 本专区是 channel_ao 全部格式串与日志状态变更的唯一所在地，业务代码只调用
+ * log_* 钩子；日志点清单、统计窗字段与 val 读法见 docs/ao/channel_ao.md 第 9 节。 */
+
+/* 节流计数为 uint16_t：N 必须落在 1..65535。 */
+Q_ASSERT_STATIC((CHANNEL_AO_LOG_MEAS_N >= 1) && (CHANNEL_AO_LOG_MEAS_N <= 65535));
+
+/* 输入端 LSB 标尺（pV/码）：内部参考 2.5 V、24 位满量程 ±2^23 码；电压/电流
+ * 通道经 5:1 输入衰减，PGA 增益 TC 32 / PT100 8 / 4-20 mA 2 / 0-10 V 1：
+ * round(2.5e12 × 衰减 / (2^23 × 增益))，按 ch_type_t 编码排列。 */
+static const uint32_t lsb_pv_per_cnt[] = {
+    9313U,   /* CH_TYPE_TC：衰减 1，增益 32 */
+    37253U,  /* CH_TYPE_PT100：衰减 1，增益 8 */
+    745058U, /* CH_TYPE_4_20MA：衰减 5，增益 2 */
+    1490116U /* CH_TYPE_0_10V：衰减 5，增益 1 */
+};
+
+/**
+ * @brief 温度 × 1000 向零截断转 mC 整数，int32 饱和钳位。
+ *
+ * 仅供冷端变更检测量化比较，不参与打印（打印直打 %.5f）。
+ */
+static int32_t milli(float v)
+{
+    float m = v * 1000.0f;
+
+    if ( m >= 2147483647.0f ) {
+        return INT32_MAX;
+    }
+    if ( m <= -2147483648.0f ) {
+        return INT32_MIN;
+    }
+    return (int32_t)m;
+}
+
+/**
+ * @brief 掩码门控：本通道日志是否允许输出与记账（CHANNEL_AO_LOG_MASK）。
+ */
+static bool log_allowed(const channel_ao_t* me)
+{
+    return (CHANNEL_AO_LOG_MASK & (1U << me->ch)) != 0U;
+}
+
+/**
+ * @brief 整体清零日志状态（构造与改配隔离共用）。
+ *
+ * 冷端变更检测复位为哨兵：首拍（改配后首拍同理）必报一次冷端状态，
+ * 堵住“冷端恒坏、温度 0”整条不出行的盲区。
+ */
+static void log_clear(channel_ao_t* me)
+{
+    memset(&me->log, 0, sizeof(me->log));
+    me->log.cjc_mc = INT32_MIN;
+}
+
+/**
+ * @brief 记录一次读结果（日志点 8）：失败计 streak 并告警，成功清零。
+ */
+static void log_read(channel_ao_t* me, analog_input_status_t st)
+{
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    if ( st == ANALOG_INPUT_OK ) {
+        me->log.read_streak = 0U;
+        return;
+    }
+
+    if ( me->log.read_streak < 0xFFU ) {
+        ++me->log.read_streak;
+    }
+    elog_warn("channel_ao", "ch%u read fail st=%d streak=%u",
+              (unsigned)me->ch, (int)st, (unsigned)me->log.read_streak);
+}
+
+/**
+ * @brief 窗内累计一个样点的滤波前/后码（日志点 2 的数据侧）。
+ *
+ * 准入与滤波窗一致；win_n 到 CHANNEL_AO_LOG_WIN_MAX 后该样点不入窗，
+ * 计数与累加和绝不回绕。
+ */
+static void log_window_add(channel_ao_t* me, int32_t raw, int32_t filt)
+{
+#if ( CHANNEL_AO_LOG_MEAS != 0 )
+    if ( !log_allowed(me) ) {
+        return;
+    }
+    if ( me->log.win_n >= CHANNEL_AO_LOG_WIN_MAX ) {
+        return;
+    }
+
+    if ( me->log.win_n == 0U ) {
+        /* win_n 归零后的首样点播种窗内极值。 */
+        me->log.raw_min  = raw;
+        me->log.raw_max  = raw;
+        me->log.filt_min = filt;
+        me->log.filt_max = filt;
+    } else {
+        if ( raw < me->log.raw_min ) {
+            me->log.raw_min = raw;
+        }
+        if ( raw > me->log.raw_max ) {
+            me->log.raw_max = raw;
+        }
+        if ( filt < me->log.filt_min ) {
+            me->log.filt_min = filt;
+        }
+        if ( filt > me->log.filt_max ) {
+            me->log.filt_max = filt;
+        }
+    }
+    me->log.raw_sum += raw;
+    me->log.filt_sum += filt;
+    ++me->log.win_n;
+#else
+    (void)me;
+    (void)raw;
+    (void)filt;
+#endif
+}
+
+/**
+ * @brief 记录一个完整样点三值（日志点 1）：每 CHANNEL_AO_LOG_MEAS_N 样点一行。
+ */
+static void log_sample(channel_ao_t* me, int32_t raw, int32_t filt, float value)
+{
+#if ( CHANNEL_AO_LOG_MEAS != 0 )
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    ++me->log.tick_n;
+    if ( me->log.tick_n < (uint16_t)CHANNEL_AO_LOG_MEAS_N ) {
+        return;
+    }
+    me->log.tick_n = 0U;
+    elog_debug("ch_meas", "ch%u raw=%d filt=%d val=%.5f",
+               (unsigned)me->ch, (int)raw, (int)filt, (double)value);
+#else
+    (void)me;
+    (void)raw;
+    (void)filt;
+    (void)value;
+#endif
+}
+
+/**
+ * @brief 输出并清零 1 Hz 统计窗（日志点 2，挂 CJC 心跳触发）。
+ */
+static void log_window_flush(channel_ao_t* me)
+{
+#if ( CHANNEL_AO_LOG_MEAS != 0 )
+    if ( !log_allowed(me) ) {
+        return;
+    }
+    if ( me->log.win_n == 0U ) {
+        /* 窗空不出行。 */
+        return;
+    }
+
+    elog_info("ch_meas",
+              "ch%u n=%u raw[%d..%d] pp=%d raw_avg=%.5f filt[%d..%d] filt_avg=%.5f",
+              (unsigned)me->ch, (unsigned)me->log.win_n,
+              (int)me->log.raw_min, (int)me->log.raw_max,
+              (int)(me->log.raw_max - me->log.raw_min),
+              (double)me->log.raw_sum / (double)me->log.win_n,
+              (int)me->log.filt_min, (int)me->log.filt_max,
+              (double)me->log.filt_sum / (double)me->log.win_n);
+
+    me->log.win_n    = 0U;
+    me->log.raw_min  = 0;
+    me->log.raw_max  = 0;
+    me->log.raw_sum  = 0;
+    me->log.filt_min = 0;
+    me->log.filt_max = 0;
+    me->log.filt_sum = 0;
+#else
+    (void)me;
+#endif
+}
+
+/**
+ * @brief 记录配置生效（日志点 3/4：迁移行 + LSB 标尺）。
+ */
+static void log_config_ok(channel_ao_t* me)
+{
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    elog_debug("channel_ao", "ch%u configured: type=%u rate=%u",
+               (unsigned)me->ch, (unsigned)me->cfg.type,
+               (unsigned)me->cfg.rate_code);
+
+    if ( me->cfg.type
+         < (uint8_t)(sizeof(lsb_pv_per_cnt) / sizeof(lsb_pv_per_cnt[0])) ) {
+        elog_info("channel_ao", "ch%u LSB=%u pV/cnt",
+                  (unsigned)me->ch, (unsigned)lsb_pv_per_cnt[me->cfg.type]);
+    }
+}
+
+/**
+ * @brief 记录进入周期采样（日志点 5）。
+ */
+static void log_measuring(channel_ao_t* me, uint32_t period_ms)
+{
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    elog_info("channel_ao", "ch%u measuring: period=%u ms",
+              (unsigned)me->ch, (unsigned)period_ms);
+}
+
+/**
+ * @brief 记录改配隔离并整体清零日志状态（日志点 6）。
+ */
+static void log_reconfig(channel_ao_t* me)
+{
+    log_clear(me);
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    elog_debug("channel_ao", "ch%u reconfig isolated", (unsigned)me->ch);
+}
+
+/**
+ * @brief 记录冷端状态变化（日志点 7）：与上次记录值比较，变化才输出。
+ */
+static void log_cjc(channel_ao_t* me, uint8_t valid, float temp_c)
+{
+    int32_t mc = milli(temp_c);
+
+    if ( !log_allowed(me) ) {
+        return;
+    }
+    if ( (me->log.cjc_valid == valid) && (me->log.cjc_mc == mc) ) {
+        return;
+    }
+
+    me->log.cjc_valid = valid;
+    me->log.cjc_mc    = mc;
+    elog_info("channel_ao", "ch%u cjc valid=%u temp=%.5f",
+              (unsigned)me->ch, (unsigned)valid, (double)temp_c);
+}
+
+/**
+ * @brief 记录转换失败（日志点 9）：code 为滤波后码。
+ */
+static void log_convert_fail(channel_ao_t* me, int32_t code)
+{
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    elog_warn("channel_ao", "ch%u convert fail code=%d",
+              (unsigned)me->ch, (int)code);
+}
+
+/**
+ * @brief 记录配置失败（日志点 10）。
+ */
+static void log_config_fail(channel_ao_t* me,
+                            analog_input_status_t st,
+                            uint8_t type,
+                            uint16_t rate_code)
+{
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    elog_warn("channel_ao", "ch%u config fail st=%d type=%u rate=%u",
+              (unsigned)me->ch, (int)st, (unsigned)type, (unsigned)rate_code);
+}
+
+/**
+ * @brief 记录断线揭示（日志点 11）：迁移自原断线日志行，级别不变。
+ */
+static void log_wire_break(channel_ao_t* me, uint16_t code)
+{
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    elog_debug("channel_ao", "ch%u wire break: %u",
+               (unsigned)me->ch, (unsigned)code);
+}
+
+/**
+ * @brief 记录断线检查失败（日志点 12）。
+ */
+static void log_wire_check_fail(channel_ao_t* me, analog_input_status_t st)
+{
+    if ( !log_allowed(me) ) {
+        return;
+    }
+
+    elog_warn("channel_ao", "ch%u wire check fail st=%d",
+              (unsigned)me->ch, (int)st);
+}
+
 /**
  * @brief 一次采样步骤：读取、滤波、转换、发布。
  */
 static void do_sample(channel_ao_t* me)
 {
     analog_input_conversion_context_t ctx;
+    analog_input_status_t st;
     int32_t code;
+    int32_t raw;
     float value;
 
     if ( me->wire != (uint8_t)ANALOG_INPUT_WIRE_NORMAL ) {
@@ -158,7 +468,9 @@ static void do_sample(channel_ao_t* me)
         return;
     }
 
-    if ( analog_input_read_sample(me->input, &code) != ANALOG_INPUT_OK ) {
+    st = analog_input_read_sample(me->input, &code);
+    log_read(me, st);
+    if ( st != ANALOG_INPUT_OK ) {
         publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
         return;
     }
@@ -169,8 +481,11 @@ static void do_sample(channel_ao_t* me)
     }
 
     /* 三道前置检查全过的样点才进窗；convert 失败的样点已进窗（超量程
-     * 恢复更快），故障早退分支与冻结值永不进窗。 */
+     * 恢复更快），故障早退分支与冻结值永不进窗。滤波前码必须在推入之前
+     * 捕获（日志点 1 的 raw）。 */
+    raw  = code;
     code = channel_filter_push(&me->filt, code);
+    log_window_add(me, raw, code);
 
     ctx.cold_junction = me->cjc_temp;
     ctx.linear_min    = me->cfg.linear_min;
@@ -179,11 +494,13 @@ static void do_sample(channel_ao_t* me)
     ctx.offset        = me->cfg.offset;
 
     if ( analog_input_convert(me->input, code, &ctx, &value) != ANALOG_INPUT_OK ) {
+        log_convert_fail(me, code);
         publish(me, me->last_value, (uint16_t)CH_STATUS_OUT_OF_RANGE);
         return;
     }
 
     me->last_value = value;
+    log_sample(me, raw, code, value);
     publish(me, value, (uint16_t)CH_STATUS_OK);
 }
 
@@ -195,6 +512,7 @@ static void do_sample(channel_ao_t* me)
 static bool apply_pending(channel_ao_t* me)
 {
     analog_input_config_t acfg;
+    analog_input_status_t st;
     uint32_t delay = 0U;
 
     acfg.type                = (analog_input_type_t)me->pending.type;
@@ -203,8 +521,10 @@ static bool apply_pending(channel_ao_t* me)
                                    : ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE;
     acfg.sample_rate_millihz = rate_millihz(me->pending.rate_code);
 
-    if ( analog_input_configure(me->input, &acfg, &delay) != ANALOG_INPUT_OK ) {
+    st = analog_input_configure(me->input, &acfg, &delay);
+    if ( st != ANALOG_INPUT_OK ) {
         /* 合法异常：上报并保持未配置，直到被重新写入。 */
+        log_config_fail(me, st, me->pending.type, me->pending.rate_code);
         publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
         return false;
     }
@@ -214,9 +534,7 @@ static bool apply_pending(channel_ao_t* me)
     /* 改配必复位（含换类型/换速率）：防跨量程脏窗口残留，α 随速率重算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
     publish_applied(me);
-    elog_debug("channel_ao", "ch%u configured: type=%u rate=%u",
-               (unsigned)me->ch, (unsigned)me->cfg.type,
-               (unsigned)me->cfg.rate_code);
+    log_config_ok(me);
     return true;
 }
 
@@ -251,6 +569,7 @@ void channel_ao_ctor(channel_ao_t* me,
     me->pending        = me->cfg;
     /* 滤波参数编译期固定；α 按速率现算，apply 成功时还会复位重算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
+    log_clear(me);
 }
 
 /**
@@ -281,6 +600,9 @@ static QState channel_ao_root(channel_ao_t* const me, QEvt const* const e)
         case CJC_SIG: {
             cjc_evt_t const* cjc = Q_EVT_CAST(cjc_evt_t);
 
+            /* 心跳触发统计窗输出（打完清零），再记录冷端状态变化。 */
+            log_window_flush(me);
+            log_cjc(me, cjc->valid, cjc->temp_c);
             me->cjc_temp  = cjc->temp_c;
             me->cjc_valid = cjc->valid;
             status        = Q_HANDLED();
@@ -357,6 +679,7 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
         }
         case CONFIG_SET_SIG: {
             if ( Q_EVT_CAST(config_set_evt_t)->ch == me->ch ) {
+                log_reconfig(me);
                 /*
                  * 改配隔离。先撤防再投递 APPLY_SIG：若某个节拍落在投递与
                  * 撤防之间，迟到的 SETTLE 会排在 APPLY_SIG 之后入队并到达
@@ -406,8 +729,10 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
         case SETTLE_SIG: {
             analog_input_wire_status_t ws = (analog_input_wire_status_t)me->wire;
             uint32_t delay                = 0U;
+            analog_input_status_t st;
 
-            if ( analog_input_check_wire_break(me->input, &ws) == ANALOG_INPUT_OK ) {
+            st = analog_input_check_wire_break(me->input, &ws);
+            if ( st == ANALOG_INPUT_OK ) {
                 uint16_t code;
 
                 me->wire = (uint8_t)ws;
@@ -415,12 +740,12 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
                 if ( code != (uint16_t)CH_STATUS_OK ) {
                     /* 断线在检查完成的瞬间揭示。 */
                     publish(me, me->last_value, code);
-                    elog_debug("channel_ao", "ch%u wire break: %u",
-                               (unsigned)me->ch, (unsigned)code);
+                    log_wire_break(me, code);
                 }
                 /* 完好：状态 0 随首个测量值一起上报。 */
             } else {
                 /* IO 失败：上报并在后续节拍重试。 */
+                log_wire_check_fail(me, st);
                 publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
             }
 
@@ -486,6 +811,7 @@ static QState channel_ao_measuring(channel_ao_t* const me, QEvt const* const e)
                 QTimeEvt_armX(&me->te_break, CHANNEL_AO_BREAK_WINDOW_MS,
                               CHANNEL_AO_BREAK_WINDOW_MS);
             }
+            log_measuring(me, ticks);
             status = Q_HANDLED();
             break;
         }

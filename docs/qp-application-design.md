@@ -16,7 +16,7 @@
 | --- | --- |
 | 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、3 s 切换、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
 | 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM），armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
-| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；`tests/` 9 个宿主测试可执行（§9） |
+| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；`tests/` 11 个宿主测试可执行，分层门禁（`-Suite`，默认 `fast`）（§9） |
 
 ### 架构形状的理由（why）
 
@@ -185,11 +185,13 @@ QV 协作内核：任一 AO 的响应窗口 = 他人最长 RTC（AoModbus 写回
 | 池A（MEASURE/CFG_APPLIED/CJC） | 20 B | 16 | 一轮发布 8×MEASURE+1×CJC + 裕量 | 320 B |
 | 池B（CONFIG_SET） | 32 B | 16 | 启动 ≤8 实例 + 裕量 | 512 B |
 
-其余：静态事件 4 个（ROM）；AO 结构实测 2.0 KB（8×通道 204 B（含 24 B 滤波状态）
-+ 冷端 76 B + Modbus 284 B；25 个 QTimeEvt 内嵌其中，不另计）；Modbus 缓冲 512 B；
-FDB 缓存 1.5~2 KB——加队列 496 B 与事件池 832 B，合计新增 ≈ 5.2~5.7 KB。CPU 预算
+其余：静态事件 4 个（ROM）；AO 结构实测 2.2 KB（8×通道 240 B（其中滤波 24 B、
+日志 36 B）+ 冷端 76 B + Modbus 284 B；25 个 QTimeEvt 内嵌其中，不另计）；
+Modbus 缓冲 512 B；FDB 缓存 1.5~2 KB——加队列 496 B 与事件池 832 B，合计新增
+≈ 5.5~6.0 KB。CPU 预算
 **待实测**（-O1）：
-8 通道全开 100 Hz ≈ 64% CPU 估算；超预算处置顺序：限 Σ 采样率 → `analog_input_math`
+8 通道全开 100 Hz ≈ 64% CPU 估算（不含 channel_ao 采样日志的同步格式化开销）；
+超预算处置顺序：限 Σ 采样率 → `analog_input_math`
 单独 -O1 → 降最大档位，不得丢样本维持"稳定"。
 
 ## 8. 启动、停止与故障安全
@@ -228,12 +230,17 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
 
 - 日志：`elog`（转换关键点、固化 key/结果、队列低水位）；异常现场 `Q_onError` RTT
   直写（ISR 安全）；不使用 QS/QSpy。
-- 宿主测试 9 个可执行（`tests/run_host_tests.ps1`）：`test_reg_map`（纯映射）、
-  `test_modbus_data`（写事务+持久化，回调级直驱）、`test_channel_ao`、
-  `test_cold_junction_ao`（冷端心跳/失效/自愈，tmp75_port_fake 注入）、
-  `test_modbus_ao`、`test_boot`（场景 1/2）、`test_analog_input_convert`、
-  `test_channel_filter`（码值滤波纯模块）与 `test_channel_filter_disabled`
-  （同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通变体）。
+- 宿主测试 11 个可执行（`tests/run_host_tests.ps1`，`-Suite fast|boot|deep|log|full`
+  分层，默认 `fast` 日常门禁）：
+  - `fast`：`test_reg_map`（纯映射）、`test_analog_input_convert`、
+    `test_channel_filter`（码值滤波纯模块）、`test_channel_filter_disabled`
+    （同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通变体）、`test_channel_ao`、
+    `test_cold_junction_ao`（冷端心跳/失效/自愈，tmp75_port_fake 注入）、
+    `test_modbus_ao`。
+  - `boot`：`test_boot`（场景 1/2）。
+  - `deep`：`test_modbus_data`（写事务+持久化，回调级直驱）。
+  - `log`：`test_channel_ao_log` 与 `test_channel_ao_log_throttle`（应用层日志捕获，
+    同一源两构建：N=1 全量档 / N=3 节流档）。
 - 上板验证要点（尚未在硬件收口）：写事务全路径（EX 00=已固化 / 03 整帧拒绝 /
   04+b1）、掉电循环（旧值或新值）、断线码（TC 2 / PT100 3、4）、冷端失效 ≤3 s（3 拍）内
   b0、8×100 Hz 压测低水位、Modbus 应答时序。

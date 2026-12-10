@@ -149,9 +149,10 @@ static void scenario_begin(void)
         QActive_unregister_(&recorder);
     }
     if ( (ao_started != 0U) || (rec_started != 0U) ) {
-        /* QP 延迟解除已废止时间事件的链接（在 QTimeEvt_tick_ 内部）：
-         * 下面的重新构造与重新安装之前必须运行一个节拍，否则同一个 te_tick
-         * 对象会保持两次链接，节拍扫描将陷入循环。 */
+        /* 先全撤防再 tick(1U)，顺序不能反——有 armed 定时器推拍可能投递
+         * 事件撞满队列断言。QP 延迟解除已废止时间事件的链接（在
+         * QTimeEvt_tick_ 内部）：下面的重新构造与重新安装之前必须运行一个
+         * 节拍，否则同一个 te_tick 对象会保持两次链接，节拍扫描将陷入循环。 */
         tick(1U);
     }
 

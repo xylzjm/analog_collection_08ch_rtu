@@ -57,7 +57,7 @@ static uint8_t rec_started;
 static struct {
     uint8_t ch;
     ch_config_t cfg;
-} published[BOARD_CHANNEL_COUNT + 2U];
+} published[BOARD_CHANNEL_COUNT + 4U];
 static uint16_t published_count;
 
 /** @brief 场景自身的启动加载所发布的配置。 */
@@ -153,6 +153,126 @@ static uint16_t tx_take(uint8_t* out,
     return n;
 }
 
+/**
+ * @brief 检查一次异常应答的完整字节序列。
+ *
+ * @param reply 应答字节。
+ * @param len 应答长度。
+ * @param fc 发出的功能码（应答中最高位置 1）。
+ * @param code 期望的异常码。
+ */
+static void check_exception(const uint8_t* reply,
+                            uint16_t len,
+                            uint8_t fc,
+                            modbus_slave_exception_t code)
+{
+    uint8_t full[5];
+    uint16_t crc;
+
+    full[0] = 1U;
+    full[1] = (uint8_t)(fc | 0x80U);
+    full[2] = (uint8_t)code;
+    crc     = crc16(full, 3U);
+    full[3] = (uint8_t)(crc & 0xFFU);
+    full[4] = (uint8_t)(crc >> 8);
+    CHECK(len == sizeof(full));
+    if ( len != sizeof(full) ) {
+        return; /* 尾部字节可能未写入，不做未初始化读 */
+    }
+    CHECK(memcmp(reply, full, sizeof(full)) == 0);
+}
+
+/**
+ * @brief 送一帧 FC16 多寄存器写入，并取回应答。
+ *
+ * @param start 首寄存器地址（0 基）。
+ * @param count 寄存器数量。
+ * @param data 总线上字节序的 count * 2 字节。
+ * @param reply 应答字节接收缓冲区。
+ * @param max reply 缓冲区容量。
+ * @return 应答字节数。
+ */
+static uint16_t send_write_regs(uint16_t start,
+                                uint16_t count,
+                                const uint8_t* data,
+                                uint8_t* reply,
+                                uint16_t max)
+{
+    uint8_t frame[64];
+    uint8_t pdu[32];
+    uint16_t frame_len;
+    uint16_t i;
+
+    pdu[0] = 0x10U;
+    modbus_slave_put_u16(&pdu[1], start);
+    modbus_slave_put_u16(&pdu[3], count);
+    pdu[5] = (uint8_t)(count * 2U);
+    for ( i = 0U; i < (uint16_t)(count * 2U); ++i ) {
+        pdu[6U + i] = data[i];
+    }
+    build_frame(frame, &frame_len, 1U, pdu, (uint16_t)(6U + count * 2U));
+    feed_frame(frame, frame_len);
+    drain();
+    pump_tx();
+    return tx_take(reply, max);
+}
+
+/**
+ * @brief 送一帧 FC06 单寄存器写入，并取回应答。
+ *
+ * @param addr 目标寄存器地址（0 基）。
+ * @param value 写入的总线字。
+ * @param reply 应答字节接收缓冲区。
+ * @param max reply 缓冲区容量。
+ * @return 应答字节数。
+ */
+static uint16_t send_write_reg(uint16_t addr,
+                               uint16_t value,
+                               uint8_t* reply,
+                               uint16_t max)
+{
+    uint8_t frame[8];
+    uint8_t pdu[5];
+    uint16_t frame_len;
+
+    pdu[0] = 0x06U;
+    modbus_slave_put_u16(&pdu[1], addr);
+    modbus_slave_put_u16(&pdu[3], value);
+    build_frame(frame, &frame_len, 1U, pdu, 5U);
+    feed_frame(frame, frame_len);
+    drain();
+    pump_tx();
+    return tx_take(reply, max);
+}
+
+/**
+ * @brief 送一帧 FC03 寄存器读取，并取回应答。
+ *
+ * @param start 寄存器地址（0 基）。
+ * @param count 寄存器数量。
+ * @param reply 应答字节接收缓冲区。
+ * @param max reply 缓冲区容量。
+ * @return 应答字节数。
+ */
+static uint16_t send_read_regs(uint16_t start,
+                               uint16_t count,
+                               uint8_t* reply,
+                               uint16_t max)
+{
+    uint8_t frame[8];
+    uint8_t pdu[5];
+    uint16_t frame_len;
+
+    pdu[0] = 0x03U;
+    modbus_slave_put_u16(&pdu[1], start);
+    modbus_slave_put_u16(&pdu[3], count);
+    build_frame(frame, &frame_len, 1U, pdu, 5U);
+    feed_frame(frame, frame_len);
+    drain();
+    pump_tx();
+    return tx_take(reply, max);
+}
+
 /** @brief 排空记录器并收集 CONFIG_SET 负载。 */
 static void rec_collect(void)
 {
@@ -162,8 +282,16 @@ static void rec_collect(void)
         if ( e->sig == CONFIG_SET_SIG ) {
             config_set_evt_t const* c = Q_EVT_CAST(config_set_evt_t);
 
-            published[published_count].ch  = c->ch;
-            published[published_count].cfg = c->cfg;
+            /* 记录区有限：溢出绝不算静默越界，而是记一次失败。 */
+            if ( published_count
+                 < (uint16_t)(sizeof(published) / sizeof(published[0])) ) {
+                published[published_count].ch  = c->ch;
+                published[published_count].cfg = c->cfg;
+            } else {
+                ++failures;
+                printf("FAIL %s:%d: published[] overflow (count=%u)\n",
+                       __FILE__, __LINE__, (unsigned)published_count);
+            }
             ++published_count;
         }
         QF_gc(e);
@@ -193,6 +321,10 @@ static void world_begin(uint8_t db_fail)
     if ( rec_started != 0U ) {
         QActive_unregister_(&recorder);
     }
+    /* 摘链拍（重 ctor 前）：QP 撤防不摘链，而 ctor 会清链接标志与 next，
+     * 链表残留时重 arm 会把暂存链串成自环。纪律：先全撤防再 tick(1U)，
+     * 顺序不能反——有 armed 定时器推拍可能投递事件撞满队列断言。 */
+    QTIMEEVT_TICK_X(0U, (void*)0);
     memset(subscr, 0, sizeof(subscr));
     QActive_psInit(subscr, MAX_SIG);
 
@@ -534,6 +666,196 @@ static void test_invalid_write_rejected(void)
     scenario_end();
 }
 
+/**
+ * @brief NaN / ±Inf 校准值在四个校准字段上都被 EX 03 拒绝。
+ *
+ * 线性下限、线性上限、偏移、增益各以 NaN、+Inf、-Inf 毒化一次：候选整帧
+ * 被拒绝，镜像、flash 与发布都不被触碰。
+ */
+static void test_bad_float_rejected(void)
+{
+    static const uint8_t field_reg[4] = {2U, 4U, 6U, 8U};
+    static const struct {
+        uint16_t hi;
+        uint16_t lo;
+    } bad[3] = {
+        {0x7FC0U, 0x0000U}, /* NaN */
+        {0x7F80U, 0x0000U}, /* +Inf */
+        {0xFF80U, 0x0000U}, /* -Inf */
+    };
+    uint8_t reply[64];
+    uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
+    uint8_t before[REG_MAP_CH_CFG_LEN * 2U];
+    uint16_t fi;
+    uint16_t vi;
+    uint16_t n;
+
+    scenario_begin();
+
+    /* 启动加载出的默认块就是被拒绝时必须保持不动的基准。 */
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    memcpy(before, &reply[3], sizeof(before));
+
+    for ( fi = 0U; fi < 4U; ++fi ) {
+        for ( vi = 0U; vi < 3U; ++vi ) {
+            memcpy(block, before, sizeof(block));
+            modbus_slave_put_u16(&block[2U * field_reg[fi]], bad[vi].hi);
+            modbus_slave_put_u16(&block[2U * field_reg[fi] + 2U], bad[vi].lo);
+            n = send_write_regs(0U, REG_MAP_CH_CFG_LEN, block, reply,
+                                sizeof(reply));
+            check_exception(reply, n, 0x10U, MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE);
+        }
+    }
+
+    /* 12 个候选全部被拒绝：没有固化、没有发布，基准逐字节保持。 */
+    CHECK(fdb_fake.set_calls == 0U);
+    rec_collect();
+    CHECK(published_count == boot_publish_count);
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    CHECK(memcmp(&reply[3], before, sizeof(before)) == 0);
+    scenario_end();
+}
+
+/**
+ * @brief 速率码 13（越过最后一档）被 EX 03 拒绝。
+ *
+ * 整块 FC16 与单寄存器 FC06 两条路径都拒绝整个候选。
+ */
+static void test_rate_code_rejected(void)
+{
+    uint8_t reply[64];
+    uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
+    uint8_t before[REG_MAP_CH_CFG_LEN * 2U];
+    uint16_t n;
+
+    scenario_begin();
+
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    memcpy(before, &reply[3], sizeof(before));
+
+    /* 整块路径：候选只在速率码上被改成 13。 */
+    memcpy(block, before, sizeof(block));
+    modbus_slave_put_u16(&block[2U], 13U);
+    n = send_write_regs(0U, REG_MAP_CH_CFG_LEN, block, reply, sizeof(reply));
+    check_exception(reply, n, 0x10U, MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE);
+
+    /* 单寄存器路径：读-改-写拼出的候选同样被拒。 */
+    n = send_write_reg(1U, 13U, reply, sizeof(reply));
+    check_exception(reply, n, 0x06U, MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE);
+
+    CHECK(fdb_fake.set_calls == 0U);
+    rec_collect();
+    CHECK(published_count == boot_publish_count);
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    CHECK(memcmp(&reply[3], before, sizeof(before)) == 0);
+    scenario_end();
+}
+
+/**
+ * @brief 跨块 / 跨段写入是映射错误：EX 02，且不触碰任何东西。
+ */
+static void test_cross_span_write_rejected(void)
+{
+    uint8_t reply[64];
+    uint8_t data[2U * (REG_MAP_CH_CFG_LEN + 1U)];
+    uint8_t before[REG_MAP_CH_CFG_LEN * 2U];
+    uint16_t n;
+
+    scenario_begin();
+
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    memcpy(before, &reply[3], sizeof(before));
+    memset(data, 0, sizeof(data));
+    memcpy(data, before, sizeof(before));
+
+    /* 起点落在 ch0 块后的未映射空档。 */
+    n = send_write_regs(REG_MAP_CH_CFG_LEN, 1U, data, reply, sizeof(reply));
+    check_exception(reply, n, 0x10U, MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+
+    /* 范围跨过 ch0 块边界（11 个寄存器）。 */
+    n = send_write_regs(0U, REG_MAP_CH_CFG_LEN + 1U, data, reply, sizeof(reply));
+    check_exception(reply, n, 0x10U, MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+
+    CHECK(fdb_fake.set_calls == 0U);
+    rec_collect();
+    CHECK(published_count == boot_publish_count);
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    CHECK(memcmp(&reply[3], before, sizeof(before)) == 0);
+    scenario_end();
+}
+
+/**
+ * @brief 单寄存器写入走读-改-写：只改目标字段，其余保持。
+ *
+ * 基准是 TC/K 分度配置（tc_type 非平凡），任何越界的改写都会在逐字节
+ * 回读中显现；非线性类型的线性限值按契约为零。
+ */
+static void test_single_register_rmw(void)
+{
+    uint8_t reply[64];
+    uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
+    uint8_t expect[REG_MAP_CH_CFG_LEN * 2U];
+    ch_config_t cfg;
+    uint16_t n;
+
+    scenario_begin();
+
+    cfg.type       = (uint8_t)CH_TYPE_TC;
+    cfg.tc_type    = (uint8_t)CH_TC_TYPE_K;
+    cfg.rate_code  = 9U;
+    cfg.linear_min = 0.0f;
+    cfg.linear_max = 0.0f;
+    cfg.offset     = 0.5f;
+    cfg.gain       = 2.0f;
+    reg_map_ch_encode(&cfg, block);
+    n = send_write_regs(0U, REG_MAP_CH_CFG_LEN, block, reply, sizeof(reply));
+    CHECK(n == 8U); /* EX 00 回显 */
+    CHECK(fdb_fake.set_calls == 1U);
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    memcpy(expect, &reply[3], sizeof(expect));
+    CHECK(memcmp(expect, block, sizeof(expect)) == 0);
+
+    /* 只写速率码寄存器（10 Hz）：其余寄存器逐字节保持。 */
+    n = send_write_reg(1U, 2U, reply, sizeof(reply));
+    CHECK(n == 8U); /* EX 00 回显 */
+    modbus_slave_put_u16(&expect[2U], 2U);
+    CHECK(send_read_regs(0U, REG_MAP_CH_CFG_LEN, reply, sizeof(reply))
+          == (5U + 2U * REG_MAP_CH_CFG_LEN));
+    CHECK(memcmp(&reply[3], expect, sizeof(expect)) == 0);
+    CHECK(ao.config.cfg[0].type == (uint8_t)CH_TYPE_TC);
+    CHECK(ao.config.cfg[0].tc_type == (uint8_t)CH_TC_TYPE_K);
+    CHECK(ao.config.cfg[0].rate_code == 2U);
+    CHECK(ao.config.cfg[0].linear_min == 0.0f);
+    CHECK(ao.config.cfg[0].linear_max == 0.0f);
+    CHECK(ao.config.cfg[0].offset == 0.5f);
+    CHECK(ao.config.cfg[0].gain == 2.0f);
+
+    /* 写类型寄存器把热电偶分度真正重映射为 NONE（K -> NONE），并按契约
+     * 把线性限值保持为零；速率码、偏移与增益保持不变。 */
+    n = send_write_reg(0U, 8U, reply, sizeof(reply)); /* PT100 */
+    CHECK(n == 8U);                                   /* EX 00 回显 */
+    CHECK(ao.config.cfg[0].type == (uint8_t)CH_TYPE_PT100);
+    CHECK(ao.config.cfg[0].tc_type == CH_TC_TYPE_NONE);
+    CHECK(ao.config.cfg[0].rate_code == 2U);
+    CHECK(ao.config.cfg[0].linear_min == 0.0f);
+    CHECK(ao.config.cfg[0].linear_max == 0.0f);
+    CHECK(ao.config.cfg[0].offset == 0.5f);
+    CHECK(ao.config.cfg[0].gain == 2.0f);
+
+    /* 三次变更各固化、各发布一次。 */
+    CHECK(fdb_fake.set_calls == 3U);
+    rec_collect();
+    CHECK(published_count == (uint16_t)(boot_publish_count + 3U));
+    scenario_end();
+}
+
 /** @brief 地址变更：镜像跟随，旧地址静默，新地址可用。 */
 static void test_address_change(void)
 {
@@ -864,9 +1186,16 @@ int main(void)
     QF_poolInit(pool_a, sizeof(pool_a), sizeof(pool_a[0]));
     QF_poolInit(pool_b, sizeof(pool_b), sizeof(pool_b[0]));
 
+    /* crc16() 是期望字节的独立生成器：先用标准向量钉住它自身。 */
+    CHECK(crc16((const uint8_t*)"123456789", 9U) == 0x4B37U);
+
     test_boot_load_publishes();
     test_fc16_write_pipeline();
     test_invalid_write_rejected();
+    test_bad_float_rejected();
+    test_rate_code_rejected();
+    test_cross_span_write_rejected();
+    test_single_register_rmw();
     test_address_change();
     test_commit_failure_latches();
     test_silence_paths();

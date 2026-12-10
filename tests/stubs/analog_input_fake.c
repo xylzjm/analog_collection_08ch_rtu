@@ -15,8 +15,14 @@
 static void record(analog_input_fake_t* f,
                    uint8_t op)
 {
-    analog_input_fake_call_t* c = &f->log[f->log_len];
+    analog_input_fake_call_t* c;
 
+    /* 满则丢弃：越界写会砸坏对象尾部的脚本字段。 */
+    if ( f->log_len >= ANALOG_INPUT_FAKE_LOG_MAX ) {
+        return;
+    }
+
+    c = &f->log[f->log_len];
     c->op   = op;
     c->tick = g_test_tick;
     c->rate = f->base.config.sample_rate_millihz;

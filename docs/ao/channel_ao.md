@@ -12,7 +12,7 @@
 | 状态机 | QHsm 手写（`Q_TRAN`/`Q_SUPER`），一状态一处理函数 |
 | 独占资源 | `analog_input_t`（构造注入：`channel_ao_ctor(me, ch, input)`，组合根经 `analog_input_board_get(ch)` 接线——板级 API 与 AO/事件层均 0 基）：SIG24131 配置/读数、CV/COM 前端开关、IDAC |
 | 依赖接口 | `analog_input.h` 六操作：`configure / read_sample / convert / enable_break_detection / disable_break_detection / check_wire_break`（全部非阻塞，延迟经出参返回） |
-| 扩展变量 | `cfg`（生效配置）、`pending`（待应用）、`cjc_temp`/`cjc_valid` 缓存、`wire`（断线结果）、`last_value`、`settle_ms`、`filt`（码值滤波状态，`channel_filter_t`） |
+| 扩展变量 | `cfg`（生效配置）、`pending`（待应用）、`cjc_temp`/`cjc_valid` 缓存、`wire`（断线结果）、`last_value`、`settle_ms`、`filt`（码值滤波状态，`channel_filter_t`）、`log`（日志状态，`channel_ao_log_t`，第 9 节） |
 
 ## 2. 职责与不变量
 
@@ -116,7 +116,7 @@ last_value 更新；发布 MEASURE_SIG(ch, value, 0)
 
 - **位置与形态**：`do_sample()` 内对 ADC 码值滤波、再 `convert()` 换算；滤波值经
   转换后即遥测值（输入寄存器 +0..+1 = 滤波后工程值，上位机唯一可见值）。不滤冷端
-  温度、不加原始值寄存器、不打日志（本轮非目标）。
+  温度、不加原始值寄存器；采样三值与统计窗日志见第 9 节。
 - **算法**：中值-3 + 一阶 EMA 级联（int32 进、int32 出，在 `convert()` 之前）。中值
   级对单调转换可交换（仿射映射下逐位等价于滤工程值）；输出向最近整数取整
   （±0.5 LSB 量化）。
@@ -186,7 +186,7 @@ QP 不自动丢弃迟到事件（`QTimeEvt_disarm` 契约明言由状态机处�
 | 故障 | 分类 | 处理 |
 | --- | --- | --- |
 | 断线 | 合法异常 | TC→2、PT100→3/4（该通道状态寄存器），检查完成即揭示、采样拍维持 |
-| SIG24131 IO 错误 | 合法异常 | 状态 6，下拍重试；连续失败不升级（日志限频） |
+| SIG24131 IO 错误 | 合法异常 | 状态 6，下拍重试；连续失败不升级（读失败逐拍 warn 带 streak，见第 9 节） |
 | 冷端失效 | 合法异常 | TC 状态 5 值冻结，CJC 恢复后自动续测 |
 | `convert` 超量程 | 合法异常 | 状态 7，值冻结，下一拍继续 |
 | configure 失败 | 合法异常 | 状态 6 + 降级 Unconfigured 等待重配 |
@@ -202,5 +202,87 @@ Unconfigured、连续改配合并为一次 configure）、速率档位（fake �
 `tests/test_channel_filter.c`（另有 `-DCHANNEL_FILTER_ENABLE=0` 直通变体
 `test_channel_filter_disabled`）覆盖：毛刺抹除、阶跃落定样本数对照 τ = 0.2 s 解析值
 （多速率档）、α 边界（2.5/100 Hz）、历史极值界、±0.5 LSB 量化界、复位重填、
-仿射交换性（含滤波生效的敏感性断言，恒等实现可证伪）。上板验证：断线注入
-（2 / 3、4）、冷端失效（5）、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）。
+仿射交换性（含滤波生效的敏感性断言，恒等实现可证伪）。日志捕获测试
+`tests/test_channel_ao_log.c`（白盒捕获，同一源以 N=1 与 N=3 两个构建注册）
+钉死：每样点输出、N>1 节流边界、统计窗 min/max/pp/avg 算术、改配清窗、
+`read_streak` 计数与饱和、掩码门控、val %.5f 直打（不 UB、不截断）、win_n 封顶不溢出、
+错误/断线四行（点 9~12）、CJC 变更检测（含哨兵首拍）、LSB 四锚点。
+上板验证：断线注入（2 / 3、4）、冷端失效（5）、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）。
+
+## 9. 应用层日志
+
+日志代码全部位于 `app/channel_ao.c` 的“应用层日志”专区（格式串只出现在该
+专区），状态在 `channel_ao_t::log`（`channel_ao_log_t`，只被日志专区读写，
+改配时整体清零）。配置宏的唯一出处是 `app/channel_ao.h`：
+
+| 宏 | 默认 | 含义 |
+| --- | --- | --- |
+| `CHANNEL_AO_LOG_MEAS` | 1 | 采样值日志总开关；0 时编译裁剪每样点与统计窗输出，错误/状态日志不受它控制 |
+| `CHANNEL_AO_LOG_MASK` | 0xFF | 每通道一位（bit 0 = ch0，0 基），1 = 输出；0 时该通道全部日志静默且不做记账 |
+| `CHANNEL_AO_LOG_MEAS_N` | 1 | 采样值节流：每 N 样点一行；1 = 每样点全量 |
+
+默认全量档（MEAS=1、MASK=0xFF、MEAS_N=1）在 8×100 Hz 下约 800 行/s：每行都在
+AO 上下文里同步格式化，经 RTT（1 KB 缓冲、`NO_BLOCK_SKIP`，缓冲不足整行丢弃）
+上送；出厂与压测场景用 `CHANNEL_AO_LOG_MEAS_N` 或掩码收敛流量。
+
+### 9.1 日志点清单
+
+tag：采样类 `ch_meas`（点 1、2），状态/错误类 `channel_ao`（其余）；格式串
+全英文 ASCII。点 3 与点 11 由原有两行逐字迁入，级别不变。
+
+| # | 级别 | tag | 触发 | 格式串 |
+| --- | --- | --- | --- | --- |
+| 1 | debug | ch_meas | 转换成功的样点，节流每 N 样点一行 | `ch%u raw=%d filt=%d val=%.5f` |
+| 2 | info | ch_meas | CJC 1 Hz 心跳触发；窗内有样点才输出，打完清零 | `ch%u n=%u raw[%d..%d] pp=%d raw_avg=%.5f filt[%d..%d] filt_avg=%.5f` |
+| 3 | debug | channel_ao | APPLY 成功（配置被驱动接受） | `ch%u configured: type=%u rate=%u` |
+| 4 | info | channel_ao | 随点 3 一条 | `ch%u LSB=%u pV/cnt` |
+| 5 | info | channel_ao | 进入 Measuring（含断线窗口循环后的每次重入） | `ch%u measuring: period=%u ms` |
+| 6 | debug | channel_ao | Working 中改配被隔离（同时整体清零日志状态） | `ch%u reconfig isolated` |
+| 7 | info | channel_ao | 冷端 valid 或温度（变更检测按 1 mC 量化）相对上次记录变化 | `ch%u cjc valid=%u temp=%.5f` |
+| 8 | warn | channel_ao | `read_sample` 失败，每次失败一条 | `ch%u read fail st=%d streak=%u` |
+| 9 | warn | channel_ao | `convert` 失败（超量程），code = 滤波后码 | `ch%u convert fail code=%d` |
+| 10 | warn | channel_ao | `configure` 失败（APPLY 失败） | `ch%u config fail st=%d type=%u rate=%u` |
+| 11 | debug | channel_ao | 断线检查发现断线（原行迁移，级别不变） | `ch%u wire break: %u` |
+| 12 | warn | channel_ao | `check_wire_break` 失败 | `ch%u wire check fail st=%d` |
+
+`read_streak` 为连续读失败计数：失败递增、成功清零、饱和 255；点 8 每拍一条
+不节流，需要安静时用掩码关断该通道。点 1 的 `raw` 是滤波前码，在
+`channel_filter_push()` 之前捕获；`filt` 为滤波后码。点 3 的 `rate` 是
+`APP_RATE_LIST` 速率码（0..12），点 5 的 `period` 是采样周期的 1 ms tick 数
+（ceil(1e6/速率_mHz)）。
+
+### 9.2 统计窗字段含义
+
+- `n`：窗内样点数；`raw[a..b]`：滤波前码 min..max；`pp = b - a`（峰峰值）；
+  `raw_avg = raw_sum / n`（双精度除法，`%.5f` 直打）；`filt[...]` 与 `filt_avg`
+  同法（滤波后码）。
+- 准入与滤波窗一致：wire/read/CJC 三道前置检查全过的样点才进窗，`convert`
+  失败的样点照样进窗；故障早退与冻结拍永不进窗。
+- 触发与清零：CJC 心跳（1 Hz）触发输出并清零 n/极值/和；窗空不出行；
+  `tick_n`（节流）与 `read_streak` 不随窗口清零。改配隔离时日志状态整体清零，
+  冷端变更检测复位为哨兵（构造后与改配后首个心跳必重报一次冷端状态）。
+  `valid=0` 时打印的是上次成功读数的陈旧温度（`cold_junction_ao.c` 保留
+  `temp_c`），非实时值。`temp` 的 %.5f 打印分辨率高于变更检测的 1 mC 量化，
+  而 tmp75 步进至少 62.5 mC（本板 9-bit 档实际 500 mC），故无实际影响。
+- 封顶：`CHANNEL_AO_LOG_WIN_MAX = 255`，到顶即停止入窗。24 位码域下
+  255 × 2^23 < 2^31，样点计数与累加和绝不回绕。
+
+### 9.3 val/temp 直读
+
+`val` 与 `temp` 以 `%.5f` 固定 5 位小数直打浮点值，不做整数换算：`val` 是
+工程值（float），`temp` 是冷端摄氏度。读法：25.5 → 25.50000；1000.7（float
+即 1000.70001220703125）→ 1000.70001（舍入按 printf 语义）；-10 °C → -10.00000。
+宽量程（±1e30）整数部分约 31 位，正文约 64 字节，加 EasyLogger 前缀（级别
+＋tag 补齐）约 17 字节后整行约 81 字节，仍在 256 B 行缓冲内不截断。
+
+### 9.4 LSB 标尺
+
+输入端 pV/码 = round(2.5 V × 衰减 / (2^23 × PGA 增益))；5:1 衰减只作用于
+电压/电流前端，增益见 README 板级资源：
+
+| 类型 | 衰减 | 增益 | pV/码 |
+| --- | --- | --- | --- |
+| 热电偶 | 1 | 32 | 9313 |
+| PT100 | 1 | 8 | 37253 |
+| 4-20 mA | 5 | 2 | 745058 |
+| 0-10 V | 5 | 1 | 1490116 |
