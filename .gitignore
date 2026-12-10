@@ -11,6 +11,9 @@
 /obj
 /out
 
+# 本地导出存档（回退补丁等，不入库）
+/patches
+
 # eide 模板
 *.ept
 *.eide-template
