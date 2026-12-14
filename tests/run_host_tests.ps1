@@ -6,14 +6,14 @@
 # 以及 FlashDB 链接边界（fdb_fake，针对真实厂商头文件编译）。
 #
 # 测试分层：日常迭代只需要 fast（应用层状态机 + 廉价纯逻辑）；
-# boot 为启动集成，deep 为重的深水区用例，log 为日志白盒用例，full 为全部。
+# boot 为启动集成，deep 为重的深水区用例，full 为全部。
 # 选层的触发表见 AGENTS.md「验证改动」。
 #
-# 用法：pwsh tests/run_host_tests.ps1 [-KeepExe] [-Suite fast|boot|deep|log|full] [-Clean]
+# 用法：pwsh tests/run_host_tests.ps1 [-KeepExe] [-Suite fast|boot|deep|full] [-Clean]
 
 param(
     [switch]$KeepExe,
-    [ValidateSet('fast', 'boot', 'deep', 'log', 'full')]
+    [ValidateSet('fast', 'boot', 'deep', 'full')]
     [string]$Suite = 'fast',
     # 清空 build/host/obj/ 的共享对象缓存（无缓存全量重编）。
     [switch]$Clean
@@ -101,27 +101,6 @@ $tests = @(
         Extra = @()
     },
     @{
-        # 白盒捕获测试：测试源 #include "channel_ao.c" 并自带 elog_* 捕获层，
-        # 因此不链接 app/channel_ao.c；掩码 0x1 = ch0 输出、ch1 屏蔽（门控用例）。
-        Name = 'test_channel_ao_log'
-        Suite = 'log'
-        Sources = @('tests/test_channel_ao_log.c',
-                    'app/channel_filter.c',
-                    'tests/stubs/analog_input_fake.c',
-                    'tests/stubs/host_support.c') + $qpSources
-        Extra = @('-DCHANNEL_AO_LOG_MASK=0x1')
-    },
-    @{
-        # 同一测试源以节流档重编：钉死 N>1 的每 N 样点一行边界。
-        Name = 'test_channel_ao_log_throttle'
-        Suite = 'log'
-        Sources = @('tests/test_channel_ao_log.c',
-                    'app/channel_filter.c',
-                    'tests/stubs/analog_input_fake.c',
-                    'tests/stubs/host_support.c') + $qpSources
-        Extra = @('-DCHANNEL_AO_LOG_MASK=0x1', '-DCHANNEL_AO_LOG_MEAS_N=3')
-    },
-    @{
         Name = 'test_cold_junction_ao'
         Suite = 'fast'
         Sources = @('tests/test_cold_junction_ao.c',
@@ -204,7 +183,7 @@ New-Item -ItemType Directory -Force $objDir | Out-Null
 $baseSeen = @{}
 foreach ( $t in $tests ) {
     # 表自检：Suite 取值合法；TU 是 tests/ 下与测试名对应的测试源。
-    if ( @('fast', 'boot', 'deep', 'log') -notcontains $t.Suite ) {
+    if ( @('fast', 'boot', 'deep') -notcontains $t.Suite ) {
         throw "bad Suite '$($t.Suite)' in $($t.Name)"
     }
     $tuBase = [System.IO.Path]::GetFileNameWithoutExtension($t.Sources[0])
