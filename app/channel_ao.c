@@ -11,6 +11,7 @@
 #include "channel_ao.h"
 
 #include "analog_input_board.h"
+#include "elog.h"
 
 Q_DEFINE_THIS_MODULE("channel_ao")
 
@@ -117,12 +118,57 @@ static uint32_t rate_ticks(uint16_t code)
     return (1000000U + mhz - 1U) / mhz;
 }
 
+/** @brief 通道状态码的可读名（仅用于 L1 结果层日志）。 */
+static char const* status_label(uint16_t status)
+{
+    switch ( status ) {
+        case CH_STATUS_OK:               return "ok";
+        case CH_STATUS_UNCONFIGURED:     return "unconfigured";
+        case CH_STATUS_TC_BREAK:         return "tc_break";
+        case CH_STATUS_RTD_LEAD_BREAK:   return "rtd_lead_break";
+        case CH_STATUS_RTD_RETURN_BREAK: return "rtd_return_break";
+        case CH_STATUS_NO_CJC:           return "no_cjc";
+        case CH_STATUS_HW_ERROR:         return "hw_error";
+        case CH_STATUS_OUT_OF_RANGE:     return "out_of_range";
+        default:                         return "unknown";
+    }
+}
+
+/** @brief 浮点量程转换为毫单位整数，供日志避免浮点格式化。 */
+static int to_milli(float value)
+{
+    return (int)((value * 1000.0f) + ((value >= 0.0f) ? 0.5f : -0.5f));
+}
+
+/** @brief 仅在通道状态码变化时记录故障进入、退出或切换。 */
+static void log_status_transition(channel_ao_t* me, uint16_t status)
+{
+    if ( status == me->fault_status ) {
+        return;
+    }
+    if ( status == (uint16_t)CH_STATUS_OK ) {
+        elog_info("channel_ao", "ch%u: fault cleared: %s", (unsigned)me->ch,
+                  status_label(me->fault_status));
+    } else if ( me->fault_status == (uint16_t)CH_STATUS_OK ) {
+        elog_warn("channel_ao", "ch%u: fault entered: %s", (unsigned)me->ch,
+                  status_label(status));
+    } else {
+        elog_warn("channel_ao", "ch%u: fault changed: %s -> %s",
+                  (unsigned)me->ch, status_label(me->fault_status),
+                  status_label(status));
+    }
+    me->fault_status = status;
+}
+
 /**
  * @brief 发布一条 MEASURE_SIG 事件（故障码时值为冻结值）。
  */
 static void publish(channel_ao_t* me, float value, uint16_t status)
 {
-    measure_evt_t* evt = Q_NEW(measure_evt_t, MEASURE_SIG);
+    measure_evt_t* evt;
+
+    log_status_transition(me, status);
+    evt = Q_NEW(measure_evt_t, MEASURE_SIG);
 
     evt->ch     = me->ch;
     evt->value  = value;
@@ -198,6 +244,9 @@ static bool apply_pending(channel_ao_t* me)
     analog_input_config_t acfg;
     analog_input_status_t st;
     uint32_t delay = 0U;
+    ch_config_t old_cfg;
+    uint8_t had_cfg;
+    uint8_t range_changed;
 
     acfg.type                = (analog_input_type_t)me->pending.type;
     acfg.thermocouple_type   = (me->pending.type == (uint8_t)CH_TYPE_TC)
@@ -208,14 +257,42 @@ static bool apply_pending(channel_ao_t* me)
     st = analog_input_configure(me->input, &acfg, &delay);
     if ( st != ANALOG_INPUT_OK ) {
         /* 合法异常：上报并保持未配置，直到被重新写入。 */
+        elog_error("channel_ao",
+                   "ch%u: config apply failed type=%u tc=%u rate=%u (status=%d)",
+                   (unsigned)me->ch, (unsigned)me->pending.type,
+                   (unsigned)me->pending.tc_type,
+                   (unsigned)me->pending.rate_code, (int)st);
         publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
         return false;
     }
 
+    old_cfg       = me->cfg;
+    had_cfg       = me->has_cfg;
     me->cfg       = me->pending;
+    me->has_cfg   = 1U;
+    range_changed = (uint8_t)((had_cfg == 0U)
+                              || (old_cfg.type != me->cfg.type)
+                              || (old_cfg.tc_type != me->cfg.tc_type)
+                              || (old_cfg.rate_code != me->cfg.rate_code)
+                              || (old_cfg.linear_min != me->cfg.linear_min)
+                              || (old_cfg.linear_max != me->cfg.linear_max));
     me->settle_ms = delay;
     /* 改配必复位（含换类型/换速率）：防跨量程脏窗口残留，α 随速率重算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
+    elog_info("channel_ao", "ch%u: config applied type=%u tc=%u rate=%u",
+              (unsigned)me->ch, (unsigned)me->cfg.type,
+              (unsigned)me->cfg.tc_type, (unsigned)me->cfg.rate_code);
+    if ( range_changed != 0U ) {
+        elog_info("channel_ao",
+                  "ch%u: range changed type=%u->%u tc=%u->%u rate=%u->%u "
+                  "linear_min_milli=%d->%d linear_max_milli=%d->%d",
+                  (unsigned)me->ch, (unsigned)old_cfg.type,
+                  (unsigned)me->cfg.type, (unsigned)old_cfg.tc_type,
+                  (unsigned)me->cfg.tc_type, (unsigned)old_cfg.rate_code,
+                  (unsigned)me->cfg.rate_code, to_milli(old_cfg.linear_min),
+                  to_milli(me->cfg.linear_min), to_milli(old_cfg.linear_max),
+                  to_milli(me->cfg.linear_max));
+    }
     publish_applied(me);
     return true;
 }
@@ -234,11 +311,13 @@ void channel_ao_ctor(channel_ao_t* me,
 
     me->ch = ch;
     Q_ASSERT(ch < BOARD_CHANNEL_COUNT);
-    me->cjc_temp   = 0.0f;
-    me->last_value = 0.0f;
-    me->settle_ms  = 0U;
-    me->cjc_valid  = 0U;
-    me->wire       = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
+    me->cjc_temp     = 0.0f;
+    me->last_value   = 0.0f;
+    me->settle_ms    = 0U;
+    me->cjc_valid    = 0U;
+    me->wire         = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
+    me->fault_status = (uint16_t)CH_STATUS_OK;
+    me->has_cfg      = 0U;
 
     /* 在测量路径被使用之前由 CONFIG_SET_SIG 填充。 */
     me->cfg.type       = (uint8_t)CH_TYPE_TC;
@@ -513,3 +592,25 @@ static QState channel_ao_measuring(channel_ao_t* const me, QEvt const* const e)
     }
     return status;
 }
+
+#ifdef APP_TEST
+char const* channel_ao_state_name(QStateHandler state)
+{
+    if ( state == Q_STATE_CAST(&channel_ao_unconfigured) ) {
+        return "unconfigured";
+    }
+    if ( state == Q_STATE_CAST(&channel_ao_working) ) {
+        return "working";
+    }
+    if ( state == Q_STATE_CAST(&channel_ao_detecting) ) {
+        return "detecting";
+    }
+    if ( state == Q_STATE_CAST(&channel_ao_settling) ) {
+        return "settling";
+    }
+    if ( state == Q_STATE_CAST(&channel_ao_measuring) ) {
+        return "measuring";
+    }
+    return "unknown";
+}
+#endif

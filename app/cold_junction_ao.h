@@ -51,6 +51,16 @@ typedef struct {
 void cold_junction_ao_ctor(cold_junction_ao_t* me,
                            tmp75_t* dev);
 
+#ifdef APP_TEST
+/**
+ * @brief 返回状态处理函数的可读名（仅 app_test 编译）。
+ *
+ * @param state 由 QHsm_getStateHandler_() 取得的状态处理函数。
+ * @return 可读状态名；未知状态返回 "unknown"。
+ */
+char const* cold_junction_ao_state_name(QStateHandler state);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

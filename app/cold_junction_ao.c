@@ -6,6 +6,7 @@
 #include "cold_junction_ao.h"
 
 #include "app.h"
+#include "elog.h"
 
 Q_DEFINE_THIS_MODULE("cold_junction_ao")
 
@@ -23,16 +24,32 @@ static void sample(cold_junction_ao_t* me)
 {
     float temp = 0.0f;
     uint8_t valid;
+    tmp75_status_t st;
 
-    if ( (tmp75_read_temperature(me->dev, &temp) == TMP75_OK)
-         && (temp >= COLD_JUNCTION_AO_MIN_TEMP_C)
+    st = tmp75_read_temperature(me->dev, &temp);
+    if ( (st == TMP75_OK) && (temp >= COLD_JUNCTION_AO_MIN_TEMP_C)
          && (temp <= COLD_JUNCTION_AO_MAX_TEMP_C) ) {
+        if ( me->err_cnt != 0U ) {
+            elog_info("cold_junction_ao", "sensor recovered (previous errors=%u)",
+                      (unsigned)me->err_cnt);
+        }
         me->err_cnt      = 0U;
         me->have_reading = 1U;
         me->temp_c       = temp;
-    } else if ( me->err_cnt < 0xFFU ) {
-        /* 饱和计数：超过上限后具体数值不再有意义。 */
-        ++me->err_cnt;
+    } else {
+        if ( me->err_cnt == 0U ) {
+            elog_warn("cold_junction_ao", "sensor read failed (tmp75=%d)",
+                      (int)st);
+        }
+        if ( me->err_cnt < 0xFFU ) {
+            /* 饱和计数：超过上限后具体数值不再有意义。 */
+            ++me->err_cnt;
+            if ( me->err_cnt == COLD_JUNCTION_AO_ERR_LIMIT ) {
+                elog_error("cold_junction_ao",
+                           "sensor invalid after %u consecutive failures",
+                           (unsigned)me->err_cnt);
+            }
+        }
     }
 
     valid = (uint8_t)((me->have_reading != 0U)
@@ -119,3 +136,16 @@ static QState cold_junction_ao_sampling(cold_junction_ao_t* const me, QEvt const
     }
     return status;
 }
+
+#ifdef APP_TEST
+char const* cold_junction_ao_state_name(QStateHandler state)
+{
+    if ( state == Q_STATE_CAST(&cold_junction_ao_starting) ) {
+        return "starting";
+    }
+    if ( state == Q_STATE_CAST(&cold_junction_ao_sampling) ) {
+        return "sampling";
+    }
+    return "unknown";
+}
+#endif

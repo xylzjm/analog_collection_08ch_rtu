@@ -45,6 +45,8 @@ typedef struct {
     uint8_t wire;          /**< 最近一次检查的 analog_input_wire_status_t。 */
     uint8_t ch;            /**< 通道索引，0 基（0..COUNT-1）；与事件载荷和
                                 镜像/KV 存储同基。 */
+    uint16_t fault_status; /**< 最近一次记录日志的通道状态码。 */
+    uint8_t has_cfg;       /**< 非零表示生效配置已成功应用过。 */
 } channel_ao_t;
 
 /**
@@ -57,6 +59,16 @@ typedef struct {
 void channel_ao_ctor(channel_ao_t* me,
                      uint8_t ch,
                      analog_input_t* input);
+
+#ifdef APP_TEST
+/**
+ * @brief 返回状态处理函数的可读名（仅 app_test 编译）。
+ *
+ * @param state 由 QHsm_getStateHandler_() 取得的状态处理函数。
+ * @return 可读状态名；未知状态返回 "unknown"。
+ */
+char const* channel_ao_state_name(QStateHandler state);
+#endif
 
 #ifdef __cplusplus
 }
