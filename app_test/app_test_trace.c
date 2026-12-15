@@ -66,6 +66,7 @@ static void trace_dispatch(QAsm* const me,
 
     hook = find_hook(me);
     if ( hook == NULL ) {
+        QHsm_dispatch_(me, e, qsId);
         return;
     }
 
@@ -106,6 +107,17 @@ void app_test_trace_install(QActive* ao,
     uint8_t i;
     uint8_t n;
 
+    for ( i = 0U; i < TRACE_HOOK_MAX; ++i ) {
+        if ( hooks[i] == NULL ) {
+            break;
+        }
+    }
+    if ( i == TRACE_HOOK_MAX ) {
+        (void)SEGGER_RTT_printf(
+            0U, "trace: hook table full, tracing disabled for this AO\r\n");
+        return;
+    }
+
     target                     = &ao->super;
     hook->target               = target;
     hook->orig_vtable          = target->vptr;
@@ -113,7 +125,6 @@ void app_test_trace_install(QActive* ao,
     hook->test_vtable.dispatch = &trace_dispatch;
     hook->state_name           = state_name;
     hook->default_state        = default_state;
-    hook->active               = 1U;
 
     n = 0U;
     while ( (label[n] != '\0') && (n < (sizeof(hook->label) - 1U)) ) {
@@ -122,12 +133,8 @@ void app_test_trace_install(QActive* ao,
     }
     hook->label[n] = '\0';
 
-    for ( i = 0U; i < TRACE_HOOK_MAX; ++i ) {
-        if ( hooks[i] == NULL ) {
-            hooks[i] = hook;
-            break;
-        }
-    }
+    hooks[i]     = hook;
+    hook->active = 1U;
     target->vptr = &hook->test_vtable;
 }
 
