@@ -231,7 +231,7 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
 ## 9. 可观测性与验证
 
 - 日志：`elog` 分层——生产固件只输出 L1 关键事件（`channel_ao` 配置生效/失败、
-  量程变更、故障进入/清除/切换；`cold_junction_ao` 读失败/连续失败无效/恢复；
+  故障进入/清除/切换；`cold_junction_ao` 读失败/连续失败无效/恢复；
   `modbus_ao` 提交/加载/初始化、队列低水位与 TX 诊断（`tx done=%u timeout=%u`，
   debug 级）；`board` 初始化/故障诊断），严禁采样值
   或统计窗观测日志；L2 状态机轨迹仅在 `app_test` 编译。异常现场 `Q_onError` RTT

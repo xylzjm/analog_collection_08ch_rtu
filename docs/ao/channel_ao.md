@@ -195,14 +195,13 @@ QP 不自动丢弃迟到事件（`QTimeEvt_disarm` 契约明言由状态机处�
 ## 8. 日志点
 
 生产固件只输出 L1 结果层关键事件（tag `channel_ao`），严禁采样值、滤波中间量或统计
-窗等观测类日志；状态机轨迹（L2）仅由 `app_test` 的三通钩子输出。源码现有 6 个日志
-调用点（配置侧 3 个、故障迁移 3 个）：
+窗等观测类日志；状态机轨迹（L2）仅由 `app_test` 的三通钩子输出。源码现有 5 个日志
+调用点（配置侧 2 个、故障迁移 3 个）：
 
 | 事件 | 级别 | 格式串 | 触发与防刷屏语义 |
 | --- | --- | --- | --- |
 | 配置应用失败 | error | `ch%u: config apply failed type=%u tc=%u rate=%u (status=%d)` | `apply_pending()` 中 `analog_input_configure()` 返回非 OK；通道保持 Unconfigured 等待下一次写配置，无自动重试 |
-| 配置生效 | info | `ch%u: config applied type=%u tc=%u rate=%u` | 每次 `configure()` 成功并更新 cfg 后输出一次（含同值重写） |
-| 量程变更 | info | `ch%u: range changed type=%u->%u tc=%u->%u rate=%u->%u linear_min_milli=%d->%d linear_max_milli=%d->%d` | 仅首次成功应用（`has_cfg==0`）或 type/tc_type/rate_code/linear_min/linear_max 相对上次生效值变化时输出；offset/gain 变化不单独触发 |
+| 配置生效 | info | `ch%u: config applied type=%u->%u tc=%u->%u rate=%u->%u linear_min_milli=%d->%d linear_max_milli=%d->%d` | 每次 `configure()` 成功并更新 cfg 后必打一条（含同值重写与重试重发）；5 个字段一律为应用前快照到生效配置的 old->new，量程变化在行内看字段差异；offset/gain 不入日志 |
 | 故障进入 | warn | `ch%u: fault entered: %s` | `fault_status` 边沿：上次记录为 0（`CH_STATUS_OK`）、新状态非 0 |
 | 故障清除 | info | `ch%u: fault cleared: %s` | 上次记录非 0、新状态回到 0 |
 | 故障切换 | warn | `ch%u: fault changed: %s -> %s` | 上次记录与新状态均非 0 且不同 |
@@ -213,8 +212,7 @@ QP 不自动丢弃迟到事件（`QTimeEvt_disarm` 契约明言由状态机处�
 （`ok/unconfigured/tc_break/rtd_lead_break/rtd_return_break/no_cjc/hw_error/out_of_range`）。
 
 字段：`fault_status` 是最近一次已记录日志的通道状态码，构造时初始化为
-`CH_STATUS_OK`，用作日志边沿检测；`has_cfg` 非零表示生效配置已成功应用过一次，
-用于让首次成功应用必定产生 `range changed` 记录；apply 失败不会清除 `has_cfg`。
+`CH_STATUS_OK`，用作日志边沿检测。
 
 ## 9. 验证要点
 

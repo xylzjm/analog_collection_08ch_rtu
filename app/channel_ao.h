@@ -46,7 +46,6 @@ typedef struct {
     uint8_t ch;            /**< 通道索引，0 基（0..COUNT-1）；与事件载荷和
                                 镜像/KV 存储同基。 */
     uint16_t fault_status; /**< 最近一次记录日志的通道状态码。 */
-    uint8_t has_cfg;       /**< 非零表示生效配置已成功应用过。 */
 } channel_ao_t;
 
 /**

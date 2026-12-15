@@ -6,7 +6,7 @@
 
 ## 日志分层
 
-- **L1 结果层（生产固件编译）**：`channel_ao` 仅在配置生效成功/失败、量程变更、通道故障状态进入/退出/切换时输出 `elog_*`；`cold_junction_ao` 仅在传感器读失败、连续失败达到无效阈值、恢复时输出；`modbus_ao` 保持既有日志。不输出采样值、统计窗或其他高频观测日志。
+- **L1 结果层（生产固件编译）**：`channel_ao` 仅在配置生效成功（量程变化在行内 old->new 字段体现）/失败、通道故障状态进入/退出/切换时输出 `elog_*`；`cold_junction_ao` 仅在传感器读失败、连续失败达到无效阈值、恢复时输出；`modbus_ao` 保持既有日志。不输出采样值、统计窗或其他高频观测日志。
 - **L2 轨迹层（仅 app_test 编译）**：每次进入上下文都重跑被测 AO 的 ctor；钩子安装在 ctor 之后、`QActive_start()` 之前（`QActive_start()` 不改写 vptr）。钩子捕获原厂虚表指针，复制 `init`/`isIn`/`getStateHandler`，把 `dispatch` 替换为三通函数。三通先取分发前状态，调用原虚表分发，再取分发后状态并打印一行轨迹：
   - 状态变化：`<label>: <SIGNAL>: <from> -> <to>`
   - 未变化：`<label>: sig=<SIGNAL> @ <state> (no transition)`
@@ -77,8 +77,7 @@ ch0: started state=unconfigured
 ```text
 ch0: sig=CONFIG_SET_SIG @ unconfigured (no transition)
 ch0: APPLY_SIG: unconfigured -> settling
-I/channel_ao      ch0: config applied type=3 tc=255 rate=2
-I/channel_ao      ch0: range changed type=0->3 tc=255->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
+I/channel_ao      ch0: config applied type=0->3 tc=255->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
 ch0: SETTLE_SIG: settling -> measuring
 ch0: sig=SAMPLE_SIG @ measuring (no transition)
 ```

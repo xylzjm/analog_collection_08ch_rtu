@@ -245,8 +245,6 @@ static bool apply_pending(channel_ao_t* me)
     analog_input_status_t st;
     uint32_t delay = 0U;
     ch_config_t old_cfg;
-    uint8_t had_cfg;
-    uint8_t range_changed;
 
     acfg.type                = (analog_input_type_t)me->pending.type;
     acfg.thermocouple_type   = (me->pending.type == (uint8_t)CH_TYPE_TC)
@@ -267,32 +265,19 @@ static bool apply_pending(channel_ao_t* me)
     }
 
     old_cfg       = me->cfg;
-    had_cfg       = me->has_cfg;
     me->cfg       = me->pending;
-    me->has_cfg   = 1U;
-    range_changed = (uint8_t)((had_cfg == 0U)
-                              || (old_cfg.type != me->cfg.type)
-                              || (old_cfg.tc_type != me->cfg.tc_type)
-                              || (old_cfg.rate_code != me->cfg.rate_code)
-                              || (old_cfg.linear_min != me->cfg.linear_min)
-                              || (old_cfg.linear_max != me->cfg.linear_max));
     me->settle_ms = delay;
     /* 改配必复位（含换类型/换速率）：防跨量程脏窗口残留，α 随速率重算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
-    elog_info("channel_ao", "ch%u: config applied type=%u tc=%u rate=%u",
-              (unsigned)me->ch, (unsigned)me->cfg.type,
-              (unsigned)me->cfg.tc_type, (unsigned)me->cfg.rate_code);
-    if ( range_changed != 0U ) {
-        elog_info("channel_ao",
-                  "ch%u: range changed type=%u->%u tc=%u->%u rate=%u->%u "
-                  "linear_min_milli=%d->%d linear_max_milli=%d->%d",
-                  (unsigned)me->ch, (unsigned)old_cfg.type,
-                  (unsigned)me->cfg.type, (unsigned)old_cfg.tc_type,
-                  (unsigned)me->cfg.tc_type, (unsigned)old_cfg.rate_code,
-                  (unsigned)me->cfg.rate_code, to_milli(old_cfg.linear_min),
-                  to_milli(me->cfg.linear_min), to_milli(old_cfg.linear_max),
-                  to_milli(me->cfg.linear_max));
-    }
+    elog_info("channel_ao",
+              "ch%u: config applied type=%u->%u tc=%u->%u rate=%u->%u "
+              "linear_min_milli=%d->%d linear_max_milli=%d->%d",
+              (unsigned)me->ch, (unsigned)old_cfg.type,
+              (unsigned)me->cfg.type, (unsigned)old_cfg.tc_type,
+              (unsigned)me->cfg.tc_type, (unsigned)old_cfg.rate_code,
+              (unsigned)me->cfg.rate_code, to_milli(old_cfg.linear_min),
+              to_milli(me->cfg.linear_min), to_milli(old_cfg.linear_max),
+              to_milli(me->cfg.linear_max));
     publish_applied(me);
     return true;
 }
@@ -317,7 +302,6 @@ void channel_ao_ctor(channel_ao_t* me,
     me->cjc_valid    = 0U;
     me->wire         = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
     me->fault_status = (uint16_t)CH_STATUS_OK;
-    me->has_cfg      = 0U;
 
     /* 在测量路径被使用之前由 CONFIG_SET_SIG 填充。 */
     me->cfg.type       = (uint8_t)CH_TYPE_TC;
