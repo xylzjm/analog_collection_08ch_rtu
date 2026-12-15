@@ -205,7 +205,8 @@ void sig24131_test_help(void)
     (void)SEGGER_RTT_printf(0U,
                             "  read <ch>         read one raw conversion code\r\n");
     (void)SEGGER_RTT_printf(0U,
-                            "  samples <ch> [n]  read n samples (default 8), stability\r\n");
+                            "  samples <ch> [n]  read n samples "
+                            "(default 8, max 32), stability\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  run [ch]          full flow with setup/teardown\r\n");
     (void)SEGGER_RTT_printf(0U,

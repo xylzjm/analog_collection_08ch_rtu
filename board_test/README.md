@@ -28,8 +28,9 @@ analog_input_function_test   进入模拟输入功能层测试
 - 通道号从 0 开始，范围 `0 .. BOARD_CHANNEL_COUNT-1`（默认 8 板位）。
 - 十六进制字节流为偶数个 hex 字符，例如 `01A5` 表示两个字节 `01 A5`。
 - 数值参数接受十进制或 `0x` 前缀十六进制（`i2c_test probe`、`spi_test` 的频率档等）。
-- 每个用例都有独立的 setup/teardown：setup 复位自身使用的外设与引脚（SPI 用例会拉高全部片选并复位全部 SIG24131；I2C 用例会释放 SDA/SCL 并重新初始化总线），teardown 在每个 `run` 结束或 `back` 时执行，用例之间不会残留外设状态。
+- 每个用例都有独立的 setup/teardown：setup 复位自身使用的外设与引脚（SPI 相关用例会拉高全部片选，其中 `sig24131_test`/`analog_input_function_test` 另会在 setup 中复位全部 SIG24131 器件；I2C 用例会释放 SDA/SCL 并重新初始化总线），teardown 在每个 `run` 结束或 `back` 时执行，用例之间不会残留外设状态。
 - `run` 是自包含的一键流程：先清理旧状态，再 setup、执行、输出判读结果、teardown；交互式子命令首次执行时自动 setup，`back` 时统一清理。
+- teardown 只复位 MCU 侧外设与引脚（SPI1 复位、片选高、CV/COM 低），不回写 SIG24131 器件寄存器；每次 setup 都会复位全部器件兜底。仅当 `burnout` 的 `disable_break` 通信失败时可能短暂遗留 burnout 电流，重进用例即被复位。
 
 ## 6 个用例与分工
 
@@ -50,7 +51,7 @@ analog_input_function_test   进入模拟输入功能层测试
 
 1. `spi_test`，再输入 `pins`：空闲时全部 `csN ...=1`；若某路为 0，先查该片选是否被外部拉低或 GPIO 配置异常。
 2. `cs a 0` / `cs a 1` 配合万用表或逻辑分析仪：命令回显的 `pin=` 应与指令一致；`cs a 1` 后恢复全部高电平。
-3. `xfer 0 21090000`（或任意 1..16 字节 hex）：在逻辑分析仪上观察 PA5(SCK)/PA7(MOSI) 上出现对应字节的 mode 1 波形，片选在 100 us 建立时间后拉低；打印的 `rx` 为 MISO 回读字节。若打印 `spi timeout` 表示标志等待超时（10 ms）。
+3. `xfer 0 21090000`（或任意 1..16 字节 hex）：在逻辑分析仪上观察 PA5(SCK)/PA7(MOSI) 上出现对应字节的 mode 1 波形，片选拉低后延时 100 us 建立时间才开始首字节时钟；打印的 `rx` 为 MISO 回读字节。若打印 `spi timeout` 表示标志等待超时（10 ms）。
 4. `run 0` 输出 `spi_test: PASS` 表示传输完成且片选已释放；`rx` 值取决于外部器件，总线层不判断协议内容，若需判断 SIG24131 应答是否正常请用 `sig24131_test`。
 
 与 `sig24131_test` 的分工：`spi_test` 是“示波器/逻辑分析仪前的裸总线层”（模式、分频、片选、任意字节）；`sig24131_test` 是“SIG24131 驱动层”（配置写+回读校验、转换码读取、采样稳定性），后者通过 `sig24131_board` 驱动调用同一 SPI1 路径。
@@ -65,7 +66,7 @@ analog_input_function_test   进入模拟输入功能层测试
 | `write <ch>` | 写入上述测试配置并回读校验，随后打印读回字段 |
 | `readcfg <ch>` | 读取并打印当前配置字段（gain/ref/iref/mux/rate） |
 | `read <ch>` | 读取一次转换值，打印有符号十进制与低 24 位十六进制 |
-| `samples <ch> [n]` | 连续读取 n 个样本（默认 8，间隔 100 ms），打印每点、min/max/span 与稳定性判读 |
+| `samples <ch> [n]` | 连续读取 n 个样本（默认 8，最大 32，间隔 100 ms），打印每点、min/max/span 与稳定性判读 |
 | `run [ch]` | 通道默认 0：setup/reset -> `write` -> 读回 -> 等 250 ms -> 连续 8 点采样 -> teardown |
 
 操作步骤与判读：
@@ -100,7 +101,7 @@ setup 释放 I2C 引脚、初始化总线并构造/探测 TMP75；teardown 尝�
 
 | 子命令 | 作用 |
 | --- | --- |
-| `read [n]` | 读取 n 个温度（默认 3，间隔 100 ms），打印 `t1=.. C` 等 |
+| `read [n]` | 读取 n 个温度（默认 3，最大 10，间隔 100 ms），打印 `t1=.. C` 等 |
 | `cfg` | 读取并打印配置寄存器字段与 T_HIGH/T_LOW 限值 |
 | `set12` | 写入 12 位连续转换配置（读回校验），等 300 ms 后读一次温度 |
 | `run` | setup -> 总线/地址探测 -> 12 位配置 -> 连续 3 次读温 -> 合理性与波动检查 -> teardown |

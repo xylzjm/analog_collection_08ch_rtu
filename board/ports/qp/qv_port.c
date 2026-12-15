@@ -28,6 +28,7 @@
 //============================================================================
 #define QP_IMPL 1U
 #include "qp_port.h"
+#include "qp_pkg.h"
 #include "qsafe.h"        // QP Functional Safety (FuSa) Subsystem
 
 #define SCB_SYSPRI   ((uint32_t volatile *)0xE000ED18U)
@@ -224,6 +225,22 @@ void QV_init(void) {
     FPU_FPCCR = (FPU_FPCCR | (1U << 30U) | (1U << 31U));
 #endif                  //--------- VFP available
 }
+
+#ifdef QACTIVE_CAN_STOP
+void QActive_stop(QActive * const me) {
+    if (QActive_subscrList_ != (QSubscrList *)0) {
+        QActive_unsubscribeAll(me);
+    }
+
+    // make sure the AO is no longer in the QV ready set
+    QF_CRIT_STAT
+    QF_CRIT_ENTRY();
+    QPSet_remove(&QV_priv_.readySet, me->prio);
+    QF_CRIT_EXIT();
+
+    QActive_unregister_(me);
+}
+#endif // QACTIVE_CAN_STOP
 
 //============================================================================
 #if (__ARM_ARCH == 6) // if ARMv6-M...

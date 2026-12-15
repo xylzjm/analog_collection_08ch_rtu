@@ -370,6 +370,8 @@ void analog_input_test_help(void)
     (void)SEGGER_RTT_printf(0U,
                             "  run <type> <ch|all>     full flow with setup/teardown\r\n");
     (void)SEGGER_RTT_printf(0U,
+                            "  status                  print active config state\r\n");
+    (void)SEGGER_RTT_printf(0U,
                             "  types: tc pt100 ma (4-20ma) v (0-10v)\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  channels 0-%u; TC uses type K; cold junction 25 C\r\n",

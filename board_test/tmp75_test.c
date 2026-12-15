@@ -259,7 +259,7 @@ void tmp75_test_help(void)
     (void)SEGGER_RTT_printf(0U, "  help              this list\r\n");
     (void)SEGGER_RTT_printf(0U, "  back              leave and reset pins\r\n");
     (void)SEGGER_RTT_printf(0U,
-                            "  read [n]          read n temperatures (default 3)\r\n");
+                            "  read [n]          read n temperatures (default 3, max 10)\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  cfg               read config and alert limits\r\n");
     (void)SEGGER_RTT_printf(0U,

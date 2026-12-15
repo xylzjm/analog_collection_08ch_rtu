@@ -1,0 +1,202 @@
+# app_test 应用层逐 AO 隔离测试固件
+
+`app_test` 是 EIDE 的独立构建目标，入口为 `app_test/main.c`。它把应用层活动对象（`AoModbus`、`AoColdJunction`、`AoChannel`）编译进同一个镜像，通过 SEGGER RTT 通道 0 的命令行按上下文逐个测试：启动时只运行菜单对象 `AoTestMenu`，不启动任何被测 AO；进入某个 `*_test` 上下文才构造并启动该上下文对应的被测 AO；`exit`（或 `back`）停止被测 AO 并清理后回到主菜单。
+
+调度保持生产固件原样：原生 `QF_run()` 与 QV 协同内核不修改，SysTick 1 ms 节拍驱动 QP 时间事件。启动顺序遵守生产硬不变量：`log_init()` 先于 `board_init()`，随后 `QF_init()`、订阅表与事件池初始化，再启动 `AoTestMenu`。运行期命令与输出全部为英文 ASCII。
+
+## 日志分层
+
+- **L1 结果层（生产固件编译）**：`channel_ao` 仅在配置生效成功/失败、量程变更、通道故障状态进入/退出/切换时输出 `elog_*`；`cold_junction_ao` 仅在传感器读失败、连续失败达到无效阈值、恢复时输出；`modbus_ao` 保持既有日志。不输出采样值、统计窗或其他高频观测日志。
+- **L2 轨迹层（仅 app_test 编译）**：每个被测 AO 在构造完成后捕获原厂虚表指针，复制 `init`/`isIn`/`getStateHandler`，把 `dispatch` 替换为三通函数。三通先取分发前状态，调用原虚表分发，再取分发后状态并打印一行轨迹：
+  - 状态变化：`<label>: <SIGNAL>: <from> -> <to>`
+  - 未变化：`<label>: sig=<SIGNAL> @ <state> (no transition)`
+
+状态名由 `#ifdef APP_TEST` 名表提供（生产编译剔除）；信号名与 `app.h` 的 `app_signal_t` 枚举一致。
+
+## 主菜单命令
+
+```text
+help                         列出主菜单命令
+modbus_ao_test               进入 modbus_ao_test（只启动 AoModbus）
+cold_junction_ao_test        进入 cold_junction_ao_test（只启动 AoColdJunction）
+channel_ao_test              进入 channel_ao_test（零通道启动）
+```
+
+通用约定：
+
+- 通道号从 0 开始，范围 `0 .. BOARD_CHANNEL_COUNT-1`（默认 8 个板位）。
+- 进入任意 `*_test` 上下文后：`help` 打印该上下文子命令，`exit` 或 `back` 停止全部被测 AO 并返回主菜单。
+- 未知命令输出 `unknown command: ... (type help)`，参数错误输出 `bad arguments (type help)`。
+- 行缓冲 128 字节，只接受以 CR/LF 结尾的完整行；超长行整体丢弃并报错。RTT 下行由 `AoTestMenu` 的 10 ms 时间事件轮询（不自建调度循环）。
+- 事件注入按 `app.h` 事件契约构造负载：`CONFIG_SET_SIG`/`MEASURE_SIG`/`CJC_SIG`/`CFG_APPLIED_SIG` 从与生产相同的事件池分配并发布，`FRAME_SIG`/`TX_DONE_SIG`/`TX_TIMEOUT_SIG`/`SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG` 使用静态事件。
+
+## 上下文清理与隔离
+
+每个上下文的 `leave`（由 `exit`/`back` 触发）执行：
+
+1. 停止硬件生产者（`modbus_ao_test` 调用 `modbus_slave_stop()`，关闭从站核心与 USART1/TMR14 线路活动）；
+2. 显式撤防该 AO 的全部 `QTimeEvt`，并等待 2 个 SysTick 节拍让 QP 时间事件列表完成摘链（QP 的 `QTimeEvt_disarm()` 只置 `ctr=0`，实际摘链在下一次 tick）；
+3. 抽干 AO 事件队列（`QActive_get_()` + `QF_gc()`），回收池事件；
+4. 调用 `QActive_stop()`：退订全部信号、清 readySet 位、从活动对象注册表注销并失效状态；
+5. 用 `QEQueue_init()` 重置队列存储，确保下一个被测 AO 不受残留污染。
+
+QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和注销，**不撤防时间事件、也不清空事件队列**；因此上面前三步由 app_test 显式完成。QV 端口本身未提供 `QACTIVE_CAN_STOP` 下的 `QActive_stop()` 实现，`board/ports/qp/qv_port.c` 在 `#ifdef QACTIVE_CAN_STOP` 下补齐了与原厂 QV 端口一致的实现（仅 app_test 预定义该宏，生产固件不编译）。
+
+## channel_ao_test —— 逐通道 AoChannel
+
+进入上下文时不启动任何通道，可用命令逐个或全部启动；`exit` 会停掉当前已启动的全部通道。
+
+| 子命令 | 作用 |
+| --- | --- |
+| `ao start <n\|all>` | 构造并启动指定通道或全部尚未启动的通道（重复启动报错提示） |
+| `ao stop <n\|all>` | 立即撤防定时器、清队列并停止指定通道或全部已启动通道 |
+| `ao list` | 列出每个通道的 stopped/started 与当前状态名 |
+| `config <ch> <tc\|pt100\|ma\|v> <tc_type> <rate> [lin_min lin_max offset gain]` | 发布 `CONFIG_SET_SIG`；`tc_type` 支持 0..7 或 b/e/j/k/n/r/s/t；`rate` 为 0..12；可选四个浮点字段默认 0 0 0 1 |
+| `cjc <temp_c> <valid>` | 向已启动通道发布 `CJC_SIG` |
+| `sample <ch>` / `settle <ch>` / `breakwin <ch>` | 向指定通道投递 `SAMPLE_SIG` / `SETTLE_SIG` / `BREAK_WINDOW_SIG` |
+| `status <ch>` | 打印该通道当前状态名、故障状态字与生效配置类型/速率 |
+
+`config` 生成的事件负载遵循 `ch_config_t` 归一化契约：非 TC 类型的 `tc_type` 置 `CH_TC_TYPE_NONE`，非线性类型的 `linear_min/max` 清零。
+
+测试步骤与预期输出（以 0-10 V 线性通道为例，避免依赖传感器断线硬件状态）：
+
+```text
+channel_ao_test
+channel_ao_test: no channel started (ao start <n|all>)
+enter channel_ao_test (type help or exit)
+ao start 0
+ch0 started
+config 0 v 0 2 0 10 0 1
+inject CONFIG_SET_SIG ch0
+ao list
+ch0: started state=unconfigured
+```
+
+注入后由 QV 原生派发，轨迹与 L1 日志输出样例：
+
+```text
+ch0: sig=CONFIG_SET_SIG @ unconfigured (no transition)
+ch0: APPLY_SIG: unconfigured -> settling
+I/channel_ao    ch0: config applied type=3 tc=255 rate=2
+I/channel_ao    ch0: range changed type=0->3 tc=3->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
+ch0: SETTLE_SIG: settling -> measuring
+ch0: sig=SAMPLE_SIG @ measuring (no transition)
+```
+
+继续观察 3 s 断线窗口或手动注入：
+
+```text
+settle 0
+posted settle to ch0
+ch0: sig=SETTLE_SIG @ measuring (no transition)
+breakwin 0
+ch0: BREAK_WINDOW_SIG: measuring -> detecting
+```
+
+断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao ch0: fault entered: tc_break`、`I/channel_ao ch0: fault cleared: tc_break`），不会在每个采样拍重复打印。退出：
+
+```text
+exit
+ch0 stopped
+exit channel_ao_test
+```
+
+## modbus_ao_test —— AoModbus
+
+进入上下文时构造 `AoModbus`（打开 FlashDB 参数库、启动从站核心）并只启动该 AO；`exit` 先 `modbus_slave_stop()` 再停 AO。
+
+| 子命令 | 作用 |
+| --- | --- |
+| `frame` / `txdone` / `txtimeout` | 向 AoModbus 投递静态事件 `FRAME_SIG` / `TX_DONE_SIG` / `TX_TIMEOUT_SIG` |
+| `measure <ch> <value> <status>` | 发布 `MEASURE_SIG`（池 A，字段与 AoChannel 发出的完全一致） |
+| `cjc <temp_c> <valid>` | 发布 `CJC_SIG` |
+| `applied <ch>` | 发布 `CFG_APPLIED_SIG` |
+| `dump <ch>` | 通过从站核心的保持寄存器回调读回并解码该通道配置块 |
+| `status` | 打印 `db_ok`、`commit_failed`、从站地址与输入寄存器 68 的设备故障字 |
+| `writetest` | 执行配置写→读回用例并恢复测试前配置 |
+
+`writetest` 的验证项（覆盖原 `test_modbus_data` 删除后的上板写语义守护）：
+
+1. 写一块合法 TC K / 50 Hz / offset=0.5 / gain=2.0 基线并逐字节读回；
+2. 四个浮点校准字段（线性下限、线性上限、偏移、增益）分别注入 NaN、+Inf、-Inf，共 12 个非法候选全部应回 EX 03，且读回配置不变；再验证速率码 13 回 EX 03；
+3. 向通道块空档（寄存器 10）写 1 个寄存器、跨通道块边界（起始 0、数量 11）写，均应回 EX 02，镜像不变；
+4. 单寄存器写速率码（寄存器 1 写 2，10 Hz）应只改目标寄存器，其余字段逐字节保持；单寄存器写类型码（寄存器 0 写 8，PT100）应只改复合类型寄存器并把 `tc_type` 归一化为 `CH_TC_TYPE_NONE`；
+5. 测试结束把通道 0 恢复为进入测试前的现场配置（若原本无有效配置则写回出厂默认 TC K 10 Hz），并读回校验；其他通道与设备地址不变。
+
+测试步骤与预期输出样例：
+
+```text
+modbus_ao_test
+modbus_ao_test: AoModbus started db_ok=1 addr=1
+enter modbus_ao_test (type help or exit)
+frame
+modbus: sig=FRAME_SIG @ serving (no transition)
+measure 0 12.5 0
+modbus: sig=MEASURE_SIG @ serving (no transition)
+cjc 25.0 1
+modbus: sig=CJC_SIG @ serving (no transition)
+writetest
+modbus writetest start
+writetest: 28 checks, 0 failures: PASS
+dump 0
+ch0 cfg type=0 tc=3 rate=2 lin_min=0.000 lin_max=0.000 offset=0.000 gain=1.000
+status
+modbus: db_ok=1 commit_failed=0 addr=1 addr_ok=1 fault=0x0000
+exit
+exit modbus_ao_test
+```
+
+`writetest` 的 FlashDB 固化过程会附带既有 L1 日志（`I/modbus_ao commit ok: cfg/ch0 (fdb 0)` 等）。
+
+## cold_junction_ao_test —— AoColdJunction
+
+进入上下文时用板级 TMP75 设备构造一个带故障注入代理的 `tmp75_t`，启动 `AoColdJunction` 并只运行该 AO。代理默认透传到真实 TMP75；`fault on` 时所有 TMP75 传输返回 `TMP75_ERR_IO`，`fault off` 后恢复透传。
+
+| 子命令 | 作用 |
+| --- | --- |
+| `tick [n]` | 向 AO 投递 n 次静态 `TICK_SIG`（默认 1，最大 32） |
+| `fault on\|off` | 打开/关闭 TMP75 读失败注入 |
+| `state` | 打印当前状态名、`err_cnt` 与 `have_reading` |
+
+测试步骤与预期输出样例（真实 1 Hz 定时器仍会按时额外产生一条 `TICK_SIG`，不影响手动注入序列）：
+
+```text
+cold_junction_ao_test
+cold_junction_ao_test: AoColdJunction started
+enter cold_junction_ao_test (type help or exit)
+state
+cjc: state=sampling err_cnt=0 have_reading=1
+tick
+posted 1 TICK_SIG
+cjc: sig=TICK_SIG @ sampling (no transition)
+fault on
+tmp75 fault injection=on
+tick 3
+posted 3 TICK_SIG
+cjc: sig=TICK_SIG @ sampling (no transition)
+cjc: sig=TICK_SIG @ sampling (no transition)
+cjc: sig=TICK_SIG @ sampling (no transition)
+W/cold_junction_ao sensor read failed (tmp75=-2)
+E/cold_junction_ao sensor invalid after 3 consecutive failures
+fault off
+tmp75 fault injection=off
+tick
+posted 1 TICK_SIG
+cjc: sig=TICK_SIG @ sampling (no transition)
+I/cold_junction_ao sensor recovered (previous errors=3)
+exit
+exit cold_junction_ao_test
+```
+
+## 典型测试顺序
+
+1. `help` 确认固件运行与 RTT 命令通道正常。
+2. `channel_ao_test` -> `ao list` 确认进入时零通道；`ao start 0` -> `config ...` 观察配置生效 L1 日志与 L2 状态轨迹 -> 手动注入 `sample`/`settle`/`breakwin`/`cjc` -> `ao stop 0` -> `exit`。
+3. `cold_junction_ao_test` -> `state`/`tick` -> `fault on`/`tick 3` 观察失败与无效日志 -> `fault off`/`tick` 观察恢复日志 -> `exit`。
+4. `modbus_ao_test` -> `frame`/`measure`/`cjc` 观察事件与镜像派发 -> `writetest` 验证写语义并恢复现场配置 -> `status` -> `exit`。
+5. 返回主菜单后可直接进入下一个上下文；上一个 AO 已退订、撤防定时器、清空队列并注销。
+
+## 构建与烧录提示
+
+- EIDE 中切换到 `app_test` target 构建，输出位于 `build/app_test/`。该 target 显式注册 `app_test/` 下全部 `.c`，并预定义 `APP_TEST`（状态名表与 L2 轨迹层）与 `QACTIVE_CAN_STOP`（QV 端口停止 API）；为保证测试固件装入 60 KB ROM，`app_test` target 单独使用 `level-image-size` 优化（生产 `prod` 仍为 `level-1`）。
+- 烧录时不要执行整片擦除：Flash 最后 4 KB（`0x0800F000..0x0800FFFF`）是 `fdb_kvdb` 参数分区，整片擦除会清掉已保存的参数与校准数据。
