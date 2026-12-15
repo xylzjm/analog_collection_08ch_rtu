@@ -129,9 +129,9 @@ last_value 更新；发布 MEASURE_SIG(ch, value, 0)
 - **准入规则**：通过 wire/read/CJC 三道前置检查的样点才进窗（CJC 无效拍不进窗，
   与冻结语义对齐）；`convert` 失败的真实激励样点已进窗——状态 7（超量程）由此
   描述的是滤波后码值（convert 的入参）而非原始样点，恢复行为分两种情形：
-  持续越界（≥2 拍进窗）把 EMA 拉向被拒码值，恢复首拍可能过冲（测试固化的
-  2667/2111 轨迹）；单/双拍毛刺被中值掩掉，状态 7 最多延迟 2 拍才揭示（单拍
-  越界根本不揭示）。冻结值永不进窗（故障分支早退在推入之前，结构上自然
+  持续越界（≥2 拍进窗）把 EMA 拉向被拒码值，恢复首拍可能过冲；单/双拍毛刺被
+  中值掩掉，状态 7 最多延迟 2 拍才揭示（单拍越界根本不揭示）。冻结值永不进窗
+  （故障分支早退在推入之前，结构上自然
   成立）。Settling 首拍走完整滤波路径，首次推入预填窗口与 EMA，首值立即有效、
   无暖机跳变。
 - **状态与复位**：`channel_filter_t`（中值窗口 3×int32 + 计数 + EMA 状态 + α，
@@ -192,15 +192,40 @@ QP 不自动丢弃迟到事件（`QTimeEvt_disarm` 契约明言由状态机处�
 | configure 失败 | 合法异常 | 状态 6 + 降级 Unconfigured 等待重配 |
 | 队列/池耗尽 | Bug/容量缺陷 | 满队由 `QActive_post_` 的自检（<130>）断言暴露，不静默丢 |
 
-## 8. 验证要点
+## 8. 日志点
 
-宿主测试 `tests/test_channel_ao.c`（真实 QP dispatch + 事件/tick 注入）覆盖：先检后测
-轨迹、3 s 循环、状态码映射（含 `wire_status_code` 用例）、改配竞态穷举（迟到事件全落
-Unconfigured、连续改配合并为一次 configure）、速率档位（fake 调用记录）、滤波集成
-（发布值 = convert(滤波码值)、单点毛刺抹除、故障拍冻结值且窗口不动、CJC 无效拍
-不进窗、APPLY 复位无旧量程残留、超量程进窗后的恢复轨迹）。纯模块
-`tests/test_channel_filter.c`（另有 `-DCHANNEL_FILTER_ENABLE=0` 直通变体
-`test_channel_filter_disabled`）覆盖：毛刺抹除、阶跃落定样本数对照 τ = 0.2 s 解析值
-（多速率档）、α 边界（2.5/100 Hz）、历史极值界、±0.5 LSB 量化界、复位重填、
-仿射交换性（含滤波生效的敏感性断言，恒等实现可证伪）。上板验证：断线注入
-（2 / 3、4）、冷端失效（5）、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）。
+生产固件只输出 L1 结果层关键事件（tag `channel_ao`），严禁采样值、滤波中间量或统计
+窗等观测类日志；状态机轨迹（L2）仅由 `app_test` 的三通钩子输出。源码现有 6 个日志
+调用点（配置侧 3 个、故障迁移 3 个）：
+
+| 事件 | 级别 | 格式串 | 触发与防刷屏语义 |
+| --- | --- | --- | --- |
+| 配置应用失败 | error | `ch%u: config apply failed type=%u tc=%u rate=%u (status=%d)` | `apply_pending()` 中 `analog_input_configure()` 返回非 OK；通道保持 Unconfigured 等待下一次写配置，无自动重试 |
+| 配置生效 | info | `ch%u: config applied type=%u tc=%u rate=%u` | 每次 `configure()` 成功并更新 cfg 后输出一次（含同值重写） |
+| 量程变更 | info | `ch%u: range changed type=%u->%u tc=%u->%u rate=%u->%u linear_min_milli=%d->%d linear_max_milli=%d->%d` | 仅首次成功应用（`has_cfg==0`）或 type/tc_type/rate_code/linear_min/linear_max 相对上次生效值变化时输出；offset/gain 变化不单独触发 |
+| 故障进入 | warn | `ch%u: fault entered: %s` | `fault_status` 边沿：上次记录为 0（`CH_STATUS_OK`）、新状态非 0 |
+| 故障清除 | info | `ch%u: fault cleared: %s` | 上次记录非 0、新状态回到 0 |
+| 故障切换 | warn | `ch%u: fault changed: %s -> %s` | 上次记录与新状态均非 0 且不同 |
+
+防刷屏：`log_status_transition()` 仅在状态码变化时输出并更新 `fault_status`；每个采样
+拍发布的 `MEASURE_SIG` 都会经过它，因此持续性故障或持续正常在边沿之后零输出（持续
+失败不重复打印）。状态名由 `status_label()` 映射
+（`ok/unconfigured/tc_break/rtd_lead_break/rtd_return_break/no_cjc/hw_error/out_of_range`）。
+
+字段：`fault_status` 是最近一次已记录日志的通道状态码，构造时初始化为
+`CH_STATUS_OK`，用作日志边沿检测；`has_cfg` 非零表示生效配置已成功应用过一次，
+用于让首次成功应用必定产生 `range changed` 记录；apply 失败不会清除 `has_cfg`。
+
+## 9. 验证要点
+
+板上 `app_test` 的 `channel_ao_test` 上下文（逐通道构造/启动 + L2 虚表三通轨迹）覆盖：
+先检后测轨迹、3 s 循环、状态码映射（含 `wire_status_code` 情形）、改配竞态穷举
+（迟到事件全落 Unconfigured、连续改配合并为一次 configure）、速率档位（手动注入与
+状态观察）、滤波集成（发布值 = convert(滤波码值)、单点毛刺抹除、故障拍冻结值且窗口
+不动、CJC 无效拍不进窗、APPLY 复位无旧量程残留、超量程进窗后的恢复轨迹）；操作命令
+与样例见 `app_test/README.md`。宿主纯逻辑测试 `tests/test_channel_filter.c`（另有
+`-DCHANNEL_FILTER_ENABLE=0` 直通变体 `test_channel_filter_disabled`）覆盖：毛刺抹除、
+阶跃落定样本数对照 τ = 0.2 s 解析值（多速率档）、α 边界（2.5/100 Hz）、历史极值界、
+±0.5 LSB 量化界、复位重填、仿射交换性（含滤波生效的敏感性断言，恒等实现可证伪）。
+上板验证：断线注入（2 / 3、4）、冷端失效（5）、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）
+仍需硬件收口。

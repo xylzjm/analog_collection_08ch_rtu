@@ -7,7 +7,7 @@
 ## 日志分层
 
 - **L1 结果层（生产固件编译）**：`channel_ao` 仅在配置生效成功/失败、量程变更、通道故障状态进入/退出/切换时输出 `elog_*`；`cold_junction_ao` 仅在传感器读失败、连续失败达到无效阈值、恢复时输出；`modbus_ao` 保持既有日志。不输出采样值、统计窗或其他高频观测日志。
-- **L2 轨迹层（仅 app_test 编译）**：每个被测 AO 在构造完成后捕获原厂虚表指针，复制 `init`/`isIn`/`getStateHandler`，把 `dispatch` 替换为三通函数。三通先取分发前状态，调用原虚表分发，再取分发后状态并打印一行轨迹：
+- **L2 轨迹层（仅 app_test 编译）**：每次进入上下文都重跑被测 AO 的 ctor；钩子安装在 ctor 之后、`QActive_start()` 之前（`QActive_start()` 不改写 vptr）。钩子捕获原厂虚表指针，复制 `init`/`isIn`/`getStateHandler`，把 `dispatch` 替换为三通函数。三通先取分发前状态，调用原虚表分发，再取分发后状态并打印一行轨迹：
   - 状态变化：`<label>: <SIGNAL>: <from> -> <to>`
   - 未变化：`<label>: sig=<SIGNAL> @ <state> (no transition)`
 
@@ -40,7 +40,7 @@ channel_ao_test              进入 channel_ao_test（零通道启动）
 4. 调用 `QActive_stop()`：退订全部信号、清 readySet 位、从活动对象注册表注销并失效状态；
 5. 用 `QEQueue_init()` 重置队列存储，确保下一个被测 AO 不受残留污染。
 
-QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和注销，**不撤防时间事件、也不清空事件队列**；因此上面前三步由 app_test 显式完成。QV 端口本身未提供 `QACTIVE_CAN_STOP` 下的 `QActive_stop()` 实现，`board/ports/qp/qv_port.c` 在 `#ifdef QACTIVE_CAN_STOP` 下补齐了与原厂 QV 端口一致的实现（仅 app_test 预定义该宏，生产固件不编译）。
+QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和注销，**不撤防时间事件、也不清空事件队列**；因此上面前三步由 app_test 显式完成。QV 端口本身未提供 `QACTIVE_CAN_STOP` 下的 `QActive_stop()` 实现，`board/ports/qp/qv_port.c` 在 `#ifdef QACTIVE_CAN_STOP` 下补齐了与原厂 QV 端口一致的实现（仅 app_test 预定义该宏，生产固件不编译）。上板 stop 清理语义实测待做（bring-up 观察项）。
 
 ## channel_ao_test —— 逐通道 AoChannel
 
@@ -77,8 +77,8 @@ ch0: started state=unconfigured
 ```text
 ch0: sig=CONFIG_SET_SIG @ unconfigured (no transition)
 ch0: APPLY_SIG: unconfigured -> settling
-I/channel_ao    ch0: config applied type=3 tc=255 rate=2
-I/channel_ao    ch0: range changed type=0->3 tc=3->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
+I/channel_ao      ch0: config applied type=3 tc=255 rate=2
+I/channel_ao      ch0: range changed type=0->3 tc=255->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
 ch0: SETTLE_SIG: settling -> measuring
 ch0: sig=SAMPLE_SIG @ measuring (no transition)
 ```
@@ -93,7 +93,7 @@ breakwin 0
 ch0: BREAK_WINDOW_SIG: measuring -> detecting
 ```
 
-断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao ch0: fault entered: tc_break`、`I/channel_ao ch0: fault cleared: tc_break`），不会在每个采样拍重复打印。退出：
+断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao      ch0: fault entered: tc_break`、`I/channel_ao      ch0: fault cleared: tc_break`），不会在每个采样拍重复打印。退出：
 
 ```text
 exit
@@ -115,7 +115,7 @@ exit channel_ao_test
 | `status` | 打印 `db_ok`、`commit_failed`、从站地址与输入寄存器 68 的设备故障字 |
 | `writetest` | 执行配置写→读回用例并恢复测试前配置 |
 
-`writetest` 的验证项（覆盖原 `test_modbus_data` 删除后的上板写语义守护）：
+`writetest` 的验证项（上板写语义守护）：
 
 1. 写一块合法 TC K / 50 Hz / offset=0.5 / gain=2.0 基线并逐字节读回；
 2. 四个浮点校准字段（线性下限、线性上限、偏移、增益）分别注入 NaN、+Inf、-Inf，共 12 个非法候选全部应回 EX 03，且读回配置不变；再验证速率码 13 回 EX 03；
@@ -146,7 +146,11 @@ exit
 exit modbus_ao_test
 ```
 
-`writetest` 的 FlashDB 固化过程会附带既有 L1 日志（`I/modbus_ao commit ok: cfg/ch0 (fdb 0)` 等）。
+`writetest` 的 FlashDB 固化过程会附带既有 L1 日志，例如：
+
+```text
+I/modbus_ao       commit ok: cfg/ch0 (fdb 0)
+```
 
 ## cold_junction_ao_test —— AoColdJunction
 

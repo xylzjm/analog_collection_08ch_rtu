@@ -16,7 +16,7 @@
 | --- | --- |
 | 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、3 s 切换、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
 | 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM），armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
-| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；`tests/` 9 个宿主测试可执行，分层门禁（`-Suite`，默认 `fast`）（§9） |
+| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 4 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
 
 ### 架构形状的理由（why）
 
@@ -45,8 +45,8 @@
    成模块的理由不变。存储则与写事务同呼吸（变化检查基准=镜像、EX 00 ⟺ 读回一致、
    b1/b2 记账），拆成 `param` 组件时接口只是把 AO 字段搬出搬进（旧回调网正源于此）；
    折叠后持久化是 `modbus_ao.c` 的私有 static，直接使用 FlashDB（`fdb_kvdb`；
-   四个 `fdb_*` 入口构成本 TU 的 FlashDB 边界面，宿主测试在链接边界以
-   `tests/stubs/fdb_fake.c` 替换这四个入口）。
+   四个 `fdb_*` 入口构成本 TU 的 FlashDB 边界面，写语义由板上 `app_test` 的
+   `modbus_ao_test`（`writetest`）覆盖）。
 6. **速率 tick 表算出来，8 位置表只有一个宏**：13 档速率只有两个用途——驱动配置
    （mHz）与采样节拍（tick 数）。`APP_RATE_LIST` 一个 X 宏生成枚举与 mHz 表，tick
    数由 `ceil(1e6/mHz)` 现算（每次 Measuring entry 一次整数除法），不存在第二份
@@ -168,6 +168,9 @@ tick 分辨率 1 ms；0 延迟至少 arm 1 拍；非整毫秒周期向上取整�
 
 ## 7. 并发与容量预算（总表）
 
+容量与资源数字是设计口径，不再随每次构建记账；实时 ROM/RAM 占用与余量以链接器输出
+为准。
+
 QV 协作内核：任一 AO 的响应窗口 = 他人最长 RTC（AoModbus 写回调同步固化 ≤ 30 ms）
 + 在途积压。队列安全依赖两条**调度性质**：QV 每次激活只派发一条事件；AoModbus
 优先级 11 高于全部发布者（2..10），发布事件一入队它就被激活、立刻抽干。**改优先级
@@ -212,31 +215,37 @@ QF_run();
    参数并发布启动 `CONFIG_SET_SIG`，故 8 通道必须先启动（订阅在各 AO 初始转换内）。
    向未启动对象投递由 `QActive_post_` 断言兜底。
 2. **参数库在构造内打开**：`modbus_ao_ctor()` 内调用 `fdb_kvdb_init()` 打开
-   `fdb_kvdb` 分区（宿主测试以 `tests/stubs/fdb_fake.c` 在链接边界替换四个
-   FlashDB 入口）；打开失败 = `store.db_ok=0` → b3、后续提交恒 EX 04（fail-safe）。
+   `fdb_kvdb` 分区；打开失败 = `store.db_ok=0` → b3、后续提交恒 EX 04（fail-safe）。
 3. prioSpec 一律 `Q_PRIO(prio, 0U)`（QV 无抢占阈值，共享主栈）；SysTick 1 ms 经
    `QTIMEEVT_TICK_X` 接入（`board/src/board.c`）。
 4. `modbus_slave_start()` 在 AoModbus Serving entry 执行；启动前地址已加载完成，
    不存在地址竞态。
 
-停止与故障安全：无正常停止路径；断言 `Q_onError` RTT 直写后停机；合法外部异常
+停止与故障安全：生产固件无正常停止路径（不调用 `QActive_stop()`）；`app_test` 的
+上下文停止清理语义仅用于测试隔离，上板 stop 实测待做（bring-up 观察项）。断言
+`Q_onError` RTT 直写后停机；合法外部异常
 （Flash 写失败、TMP75 失效、SIG24131 IO 错、断线）走状态机恢复路径。掉电安全由
 FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置写任意时刻断电
 只可能得到旧值或完整新值。
 
 ## 9. 可观测性与验证
 
-- 日志：`elog`（初始化/故障关键点、固化 key/结果、队列低水位）；异常现场 `Q_onError` RTT
+- 日志：`elog` 分层——生产固件只输出 L1 关键事件（`channel_ao` 配置生效/失败、
+  量程变更、故障进入/清除/切换；`cold_junction_ao` 读失败/连续失败无效/恢复；
+  `modbus_ao` 提交/加载/初始化、队列低水位与 TX 诊断（`tx done=%u timeout=%u`，
+  debug 级）；`board` 初始化/故障诊断），严禁采样值
+  或统计窗观测日志；L2 状态机轨迹仅在 `app_test` 编译。异常现场 `Q_onError` RTT
   直写（ISR 安全）；不使用 QS/QSpy。
-- 宿主测试 9 个可执行（`tests/run_host_tests.ps1`，`-Suite fast|boot|deep|full`
-  分层，默认 `fast` 日常门禁）：
-  - `fast`：`test_reg_map`（纯映射）、`test_analog_input_convert`、
-    `test_channel_filter`（码值滤波纯模块）、`test_channel_filter_disabled`
-    （同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通变体）、`test_channel_ao`、
-    `test_cold_junction_ao`（冷端心跳/失效/自愈，tmp75_port_fake 注入）、
-    `test_modbus_ao`。
-  - `boot`：`test_boot`（场景 1/2）。
-  - `deep`：`test_modbus_data`（写事务+持久化，回调级直驱）。
+- 宿主测试 4 个纯逻辑可执行（`tests/run_host_tests.ps1`，`-Suite fast|full`，默认
+  `fast`；当前两层等价）：`test_reg_map`（纯映射）、`test_analog_input_convert`
+  （仅头文件转换公式）、`test_channel_filter`（码值滤波纯模块）、
+  `test_channel_filter_disabled`（同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通
+  变体）。只链接纯逻辑源码，不链接 QP/C，不含设备或 FlashDB 假件。
+- 板上测试固件（EIDE 独立 target，用 switch target 构建/烧录）：
+  - `board_test`：驱动层 RTT 命令树六用例（手册 `board_test/README.md`）。
+  - `app_test`：应用层逐 AO 隔离状态机测试（L2 轨迹；`modbus_ao_test` 的
+    `writetest` 覆盖上板写语义守护；手册 `app_test/README.md`）。
 - 上板验证要点（尚未在硬件收口）：写事务全路径（EX 00=已固化 / 03 整帧拒绝 /
-  04+b1）、掉电循环（旧值或新值）、断线码（TC 2 / PT100 3、4）、冷端失效 ≤3 s（3 拍）内
-  b0、8×100 Hz 压测低水位、Modbus 应答时序。
+  04+b1；`app_test` 的 `writetest` 提供上板回归）、掉电循环（旧值或新值）、断线码
+  （TC 2 / PT100 3、4）、冷端失效 ≤3 s（3 拍）内 b0、8×100 Hz 压测低水位、Modbus
+  应答时序、`QActive_stop` 清理语义。

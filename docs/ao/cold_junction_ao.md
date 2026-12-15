@@ -78,8 +78,20 @@ AoColdJunction (top, 初始 → Starting)
 | 上电首读 0 °C 假值窗口 | **已消除** | 板级契约：`board_init()` 返回时至少一次转换已完成（将来板级改配置须延时 `tmp75_conversion_time_ms()`） |
 | 上电探测 NACK | 合法异常 | board 层已记录；本 AO 不阻塞启动，靠心跳揭示 |
 
-## 8. 验证要点（本 AO）
+## 8. 日志点
 
-宿主测试 `tests/test_cold_junction_ao.c`（tmp75_port_fake 注入）：心跳/失效/自愈全轨迹。
+生产固件只输出 L1 结果层三条关键事件（tag `cold_junction_ao`），不输出周期心跳值或
+采样观测日志；状态机轨迹（L2）仅在 `app_test` 编译。
+
+| 事件 | 级别 | 格式串 | 触发与防刷屏语义 |
+| --- | --- | --- | --- |
+| 传感器读失败 | warn | `sensor read failed (tmp75=%d)` | 仅 `err_cnt==0` 时在故障首拍输出一次；持续失败不重复输出 |
+| 连续失败达到无效阈值 | error | `sensor invalid after %u consecutive failures` | 仅 `err_cnt` 递增到 `COLD_JUNCTION_AO_ERR_LIMIT`（3）时输出一次；越界也按读失败计；恢复前不再输出 |
+| 传感器恢复 | info | `sensor recovered (previous errors=%u)` | 成功、读数在 -30.0..+85.0 °C 带内且 `err_cnt!=0` 时输出一次，携带恢复前连续失败次数；随后清零 `err_cnt` |
+
+## 9. 验证要点（本 AO）
+
+板上 `app_test` 的 `cold_junction_ao_test` 上下文（TMP75 代理故障注入）覆盖心跳/失效/
+自愈全轨迹与上述三条 L1 日志，操作见 `app_test/README.md`。
 上板失效注入（断开/恢复 SDA/SCL）：≤3 s 内 invalid 心跳、TC 通道状态 5，接线恢复后下一条心跳即 valid。
 上板冷启动首读（环境温度 ≠ 0 °C）：首条 `CJC_SIG` 即真实值，无上电 0 °C 假值。

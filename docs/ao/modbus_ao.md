@@ -1,8 +1,7 @@
 # AoModbus — Modbus 从站活动对象
 
 协议终结者：拥有 `modbus_slave` 实例（USART1/TMR14 经板级端口）、数据空间类型化
-镜像、保持寄存器写事务与参数持久化（FlashDB `fdb_kvdb` 直连，宿主测试在
-链接边界以 `tests/stubs/fdb_fake.c` 替换四个 FlashDB 入口）；
+镜像、保持寄存器写事务与参数持久化（FlashDB `fdb_kvdb` 直连）；
 `reg_map` 是它调用的纯映射。
 一个 AO 一个文件（`app/modbus_ao.h/.c`）。总体设计见
 `docs/qp-application-design.md`。
@@ -190,8 +189,8 @@ DEV：  addr_valid（1..247）；非法 → EX 03
 - **边界面**：`modbus_ao.c` 直接调用四个 FlashDB 入口（`fdb_kvdb_init`/`fdb_kv_get_blob`/
   `fdb_kv_set_blob`/`fdb_blob_make`；modbus_ao.c 是唯一包含 flashdb.h 的生产 TU）；
   `fdb_kvdb` 分区名单源 `BOARD_PARAM_PARTITION`（`fal_cfg.h` 与 `fdb_kvdb_init()` 共同
-  消费）；宿主测试以 `tests/stubs/fdb_fake.c` 在链接边界替换这四个入口（可注入读回
-  不一致；`test_fake_medium()` 钉住其契约）。
+  消费）。持久化写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`）在目标板上
+  覆盖。
 - 固化为**同步**执行是协议决策（EX 04 语义要求固化在写回调返回前完成）；异步方案
   否决理由：先生效后固化会掉电静默回退，先应答后生效破坏"应答即提交"语义。
 
@@ -215,7 +214,9 @@ DEV：  addr_valid（1..247）；非法 → EX 03
 | `modbus_slave_start()` 失败 | Bug | `Q_ERROR()`（断言） |
 | TX 看门狗超时 | 合法异常 | 核心 resync + `TX_TIMEOUT_SIG`，诊断计数 |
 
-宿主测试（存储介质为 `tests/stubs/fdb_fake.c` 假件）：`tests/test_modbus_data.c`（回调级直驱写事务+持久化：校验矩阵、提交/读回、同值免写计数、提交失败 EX 04+b1、同值重写重通知、地址写、初始化失败存储、假件契约 `test_fake_medium()`）与
-`tests/test_modbus_ao.c`（帧级端到端，含缺键/超长本体的加载拒绝）。上板验证要点（尚未在硬件收口）：读写回环、
-掉电循环（写入瞬间反复断电，旧值或新值）、设备故障位 b0..b3 组合实验、地址变更、
-应答时序。
+板上 `app_test` 的 `modbus_ao_test` 覆盖写事务与持久化：`writetest` 验证合法基线
+写回、NaN/±Inf 校准值与速率码 13 被 EX 03 拒绝、空档/跨块写返回 EX 02、寄存器
+读-改-写只改目标字段并恢复现场配置；`frame`/`txdone`/`txtimeout` 与 `measure`/
+`cjc`/`applied` 注入覆盖镜像派发（详见 `app_test/README.md`）。上板验证要点（尚未在
+硬件收口）：读写回环、掉电循环（写入瞬间反复断电，旧值或新值）、设备故障位 b0..b3
+组合实验、地址变更、应答时序。

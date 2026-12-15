@@ -179,5 +179,5 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 
 ## 构建与烧录提示
 
-- EIDE 中切换到 `board_test` target 构建，输出位于 `build/board_test/`；`prod` 保持生产固件配置，`app_test` 为应用层测试骨架。
+- EIDE 中切换到 `board_test` target 构建，输出位于 `build/board_test/`；`prod` 保持生产固件配置，`app_test` 为应用层逐 AO 隔离测试固件。
 - 烧录时不要执行整片擦除：Flash 最后 4 KB（`0x0800F000..0x0800FFFF`）是 `fdb_kvdb` 参数分区，整片擦除会清掉已保存的参数与校准数据。
