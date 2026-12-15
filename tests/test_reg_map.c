@@ -200,7 +200,7 @@ static void test_codec_words(void)
  * @brief 在一个已编码块上覆盖一个寄存器，并解码结果。
  *
  * 复刻写流水线的机械步骤：编码当前值、覆盖帧、解码整块。语义校验在
- * modbus_ao.c 中运行，并在 test_modbus_data 中按行为覆盖。
+ * modbus_ao.c 中运行，由板上 app_test 覆盖。
  */
 static void merge_word(const ch_config_t* base,
                        uint16_t reg_off,

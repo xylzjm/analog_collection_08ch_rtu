@@ -1,19 +1,16 @@
-# 用 MinGW gcc 构建并运行宿主测试。
+# 用 MinGW gcc 构建并运行宿主纯逻辑测试（数学与纯模块）。
 #
-# 活动对象测试通过 tests/stubs/qp_port.h 中的宿主移植层链接真实的 QP/C 框架源文件
-#（与固件构建相同的文件），因此队列、事件池、发布与时间事件语义都是真实语义。
-# 假件只存在于设备边界（模拟量输入 ops、TMP75 传输、Modbus 线路/定时器/临界区）
-# 以及 FlashDB 链接边界（fdb_fake，针对真实厂商头文件编译）。
+# 宿主只保留不依赖 QP/C、板级移植或设备假件的纯逻辑可执行：状态机与启动集成
+# 验证已迁往板上 app_test。tests/ 中的源码按 C99 编译，与固件语义相互独立。
 #
-# 测试分层：日常迭代只需要 fast（应用层状态机 + 廉价纯逻辑）；
-# boot 为启动集成，deep 为重的深水区用例，full 为全部。
-# 选层的触发表见 AGENTS.md「验证改动」。
+# 测试分层：全部可执行都是廉价纯逻辑日常门禁，归属 fast；full 表示全部
+#（当前与 fast 相同，保留该参数以兼容既有调用）。
 #
-# 用法：pwsh tests/run_host_tests.ps1 [-KeepExe] [-Suite fast|boot|deep|full] [-Clean]
+# 用法：pwsh tests/run_host_tests.ps1 [-KeepExe] [-Suite fast|full] [-Clean]
 
 param(
     [switch]$KeepExe,
-    [ValidateSet('fast', 'boot', 'deep', 'full')]
+    [ValidateSet('fast', 'full')]
     [string]$Suite = 'fast',
     # 清空 build/host/obj/ 的共享对象缓存（无缓存全量重编）。
     [switch]$Clean
@@ -35,32 +32,15 @@ if ( -not (Test-Path $gcc) ) {
 
 $common = @('-std=c99', '-Wall', '-Wextra', '-Wno-unused-parameter')
 
-# 包含顺序是有实际作用的：tests/stubs 必须排在首位，这样主机的 qp_port.h、
-# elog.h 和 fdb_cfg.h 影子才能优先于固件头文件。
+# 包含路径覆盖保留测试直接或间接包含的固件与库头文件。
 $inc = @(
-    '-Itests/stubs',
     '-Iapp',
     '-Iboard/inc',
     '-Iboard/ports/qp',
     '-I../middleware/qp/qpc/include',
     '-I../library/interface/analog_input',
     '-I../library/protocol/modbus_slave/inc',
-    '-I../library/device/tmp75/inc',
-    '-I../library/device/sig24131/inc',
-    '-I../middleware/flashDB/inc'
-)
-
-$qpSources = @(
-    '../middleware/qp/qpc/src/qv/qv.c',
-    '../middleware/qp/qpc/src/qf/qep_hsm.c',
-    '../middleware/qp/qpc/src/qf/qf_act.c',
-    '../middleware/qp/qpc/src/qf/qf_actq.c',
-    '../middleware/qp/qpc/src/qf/qf_dyn.c',
-    '../middleware/qp/qpc/src/qf/qf_mem.c',
-    '../middleware/qp/qpc/src/qf/qf_ps.c',
-    '../middleware/qp/qpc/src/qf/qf_qact.c',
-    '../middleware/qp/qpc/src/qf/qf_qeq.c',
-    '../middleware/qp/qpc/src/qf/qf_time.c'
+    '-I../library/device/sig24131/inc'
 )
 
 $modbusSources = @(
@@ -78,66 +58,6 @@ $tests = @(
         Sources = @('tests/test_reg_map.c',
                     'app/reg_map.c') + $modbusSources
         Extra = @()
-    },
-    @{
-        Name = 'test_modbus_data'
-        Suite = 'deep'
-        Sources = @('tests/test_modbus_data.c',
-                    'app/modbus_ao.c',
-                    'app/reg_map.c',
-                    'tests/stubs/fdb_fake.c',
-                    'tests/stubs/modbus_port_fake.c',
-                    'tests/stubs/host_support.c') + $qpSources + $modbusSources
-        Extra = @()
-    },
-    @{
-        Name = 'test_channel_ao'
-        Suite = 'fast'
-        Sources = @('tests/test_channel_ao.c',
-                    'app/channel_ao.c',
-                    'app/channel_filter.c',
-                    'tests/stubs/analog_input_fake.c',
-                    'tests/stubs/host_support.c') + $qpSources
-        Extra = @()
-    },
-    @{
-        Name = 'test_cold_junction_ao'
-        Suite = 'fast'
-        Sources = @('tests/test_cold_junction_ao.c',
-                    'app/cold_junction_ao.c',
-                    '../library/device/tmp75/src/tmp75.c',
-                    'tests/stubs/tmp75_port_fake.c',
-                    'tests/stubs/host_support.c') + $qpSources
-        Extra = @()
-    },
-    @{
-        Name = 'test_modbus_ao'
-        Suite = 'fast'
-        Sources = @('tests/test_modbus_ao.c',
-                    'app/modbus_ao.c',
-                    'app/reg_map.c',
-                    'tests/stubs/fdb_fake.c',
-                    'tests/stubs/modbus_port_fake.c',
-                    'tests/stubs/host_support.c') + $qpSources + $modbusSources
-        Extra = @()
-    },
-    @{
-        Name = 'test_boot'
-        Suite = 'boot'
-        Sources = @('tests/test_boot.c',
-                    'app/channel_ao.c',
-                    'app/channel_filter.c',
-                    'app/cold_junction_ao.c',
-                    'app/modbus_ao.c',
-                    'app/reg_map.c',
-                    '../library/device/tmp75/src/tmp75.c',
-                    'tests/stubs/analog_input_fake.c',
-                    'tests/stubs/modbus_port_fake.c',
-                    'tests/stubs/tmp75_port_fake.c',
-                    'tests/stubs/fdb_fake.c',
-                    'tests/stubs/host_support.c') + $qpSources + $modbusSources
-        Extra = @()
-        Runs = @('1', '2')
     },
     @{
         Name = 'test_analog_input_convert'
@@ -183,7 +103,7 @@ New-Item -ItemType Directory -Force $objDir | Out-Null
 $baseSeen = @{}
 foreach ( $t in $tests ) {
     # 表自检：Suite 取值合法；TU 是 tests/ 下与测试名对应的测试源。
-    if ( @('fast', 'boot', 'deep') -notcontains $t.Suite ) {
+    if ( @('fast') -notcontains $t.Suite ) {
         throw "bad Suite '$($t.Suite)' in $($t.Name)"
     }
     $tuBase = [System.IO.Path]::GetFileNameWithoutExtension($t.Sources[0])
@@ -344,32 +264,14 @@ foreach ( $t in $selected ) {
         }
     }
 
-    # 没有 Runs 的测试只执行一次；test_boot 接受场景编号，
-    # 因为 QP 注册表不会在同一进程内重建两次。
-    $runs = @()
-    if ( $t.ContainsKey('Runs') ) {
-        $runs = $t.Runs
+    Write-Host "==> running  $($t.Name)"
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    & $exe
+    $sw.Stop()
+    $runSec = [math]::Round($sw.Elapsed.TotalSeconds, 2)
+    if ( $LASTEXITCODE -ne 0 ) {
+        $failed += $t.Name
     }
-    else {
-        $runs = @('')
-    }
-    $runSec = 0.0
-    foreach ( $r in $runs ) {
-        Write-Host "==> running  $($t.Name)$(if ($r) { " scenario $r" })"
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        if ( $r -eq '' ) {
-            & $exe
-        }
-        else {
-            & $exe $r
-        }
-        $sw.Stop()
-        $runSec += $sw.Elapsed.TotalSeconds
-        if ( $LASTEXITCODE -ne 0 ) {
-            $failed += "$($t.Name)$(if ($r) { "/$r" })"
-        }
-    }
-    $runSec = [math]::Round($runSec, 2)
     $timing += [pscustomobject]@{
         Name    = $t.Name
         Compile = [math]::Round($compileSec, 2)
@@ -389,7 +291,8 @@ foreach ( $row in $timing ) {
 $compileTotal = ($timing | Measure-Object -Property Compile -Sum).Sum
 $runTotal = ($timing | Measure-Object -Property Run -Sum).Sum
 $wallSec = [math]::Round($wallSw.Elapsed.TotalSeconds, 2)
-Write-Host ("compile total {0:N2}s  run total {1:N2}s  wall {2:N2}s" -f $compileTotal, $runTotal, $wallSec)
+Write-Host ("compile total {0:N2}s  run total {1:N2}s  wall {2:N2}s" -f
+    $compileTotal, $runTotal, $wallSec)
 Write-Host ("shared objects rebuilt: {0} ({1:N2}s)" -f $sharedRebuilt, $sharedSec)
 
 if ( -not $KeepExe ) {
