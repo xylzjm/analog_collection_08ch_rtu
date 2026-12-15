@@ -76,8 +76,8 @@ ch0: started state=unconfigured
 
 ```text
 ch0: sig=CONFIG_SET_SIG @ unconfigured (no transition)
-ch0: APPLY_SIG: unconfigured -> settling
 I/channel_ao      ch0: config applied type=0->3 tc=255->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
+ch0: APPLY_SIG: unconfigured -> settling
 ch0: SETTLE_SIG: settling -> measuring
 ch0: sig=SAMPLE_SIG @ measuring (no transition)
 ```
@@ -176,17 +176,17 @@ fault on
 tmp75 fault injection=on
 tick 3
 posted 3 TICK_SIG
-cjc: sig=TICK_SIG @ sampling (no transition)
-cjc: sig=TICK_SIG @ sampling (no transition)
-cjc: sig=TICK_SIG @ sampling (no transition)
 W/cold_junction_ao sensor read failed (tmp75=-2)
+cjc: sig=TICK_SIG @ sampling (no transition)
+cjc: sig=TICK_SIG @ sampling (no transition)
 E/cold_junction_ao sensor invalid after 3 consecutive failures
+cjc: sig=TICK_SIG @ sampling (no transition)
 fault off
 tmp75 fault injection=off
 tick
 posted 1 TICK_SIG
-cjc: sig=TICK_SIG @ sampling (no transition)
 I/cold_junction_ao sensor recovered (previous errors=3)
+cjc: sig=TICK_SIG @ sampling (no transition)
 exit
 exit cold_junction_ao_test
 ```
