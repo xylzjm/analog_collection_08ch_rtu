@@ -146,12 +146,9 @@ static void command_loop(void)
             c = (char)chunk[i];
             if ( (c == '\r') || (c == '\n') ) {
                 if ( line_bad != 0U ) {
-                    line[line_len] = '\0';
-                    (void)SEGGER_RTT_printf(0U, "> %s\r\n", line);
                     bt_error_print();
                 } else if ( line_len > 0U ) {
                     line[line_len] = '\0';
-                    (void)SEGGER_RTT_printf(0U, "> %s\r\n", line);
                     cmd_exec(line);
                 }
                 line_len = 0U;
