@@ -59,13 +59,16 @@ analog_input_function_test   进入模拟输入功能层测试
 
 ### sig24131_test —— SIG24131 驱动层
 
-通过 `sig24131_board` 构造全部通道驱动对象，并在 setup 中复位全部器件（统一等待 43 ms）。测试配置固定为：内部 2.5 V 参考、增益 4、MUX AIN0 对 AVSS、10 Hz 数据率，写配置时驱动自动回读校验。
+通过 `sig24131_board` 构造全部通道驱动对象，并在 setup 中复位全部器件（统一等待 43 ms）。测试配置固定为：内部 2.5 V 参考、增益 4、MUX AIN0 对 AVSS、10 Hz 数据率，写配置时驱动自动回读校验。`cfg0`/`cfg1`/`cfg` 提供不经配置结构体的寄存器级原始读写，用于台架自由实验（例如 burnout × vbias 四格矩阵）：原始写会被后续 `write`/`run`/其他用例重配置覆盖，写后请立即用 `cfg` 从寄存器读回验证；读回值反映器件实际寄存器，只读位（CONF0 bit23）和增益大于 2 时不受控（缓冲器强制开启）的 BUF 位，回读可能与写入不同。
 
 | 子命令 | 作用 |
 | --- | --- |
 | `reset <ch>` | 复位指定通道并等待 `SIG24131_RESET_DELAY_MS`（43 ms） |
 | `write <ch>` | 写入上述测试配置并回读校验，随后打印读回字段 |
 | `readcfg <ch>` | 读取并打印当前配置字段（gain/ref/iref/mux/rate） |
+| `cfg0 [ch] <hex>` | 原始写 CONF0（24 位 hex，接受 `0x` 前缀或纯 hex，通道默认 0；单参数时该参数是 `<hex>` 值而非通道，如 `cfg0 5` 写 0x5 到 ch0）；不经过配置结构体，后续重配置会覆盖 |
+| `cfg1 [ch] <hex>` | 原始写 CONF1（格式同 `cfg0`）；不经过配置结构体，后续重配置会覆盖 |
+| `cfg [ch]` | 从器件 SPI 读回并打印 CONF0/CONF1 原始值（`cfg0=0x...... cfg1=0x......`，通道默认 0） |
 | `read <ch>` | 读取一次转换值，打印有符号十进制与低 24 位十六进制 |
 | `samples <ch> [n]` | 连续读取 n 个样本（默认 8，最大 32，间隔 100 ms），打印每点、min/max/span 与稳定性判读 |
 | `run [ch]` | 通道默认 0：setup/reset -> `write` -> 读回 -> 等 250 ms -> 连续 8 点采样 -> teardown |
@@ -75,6 +78,7 @@ analog_input_function_test   进入模拟输入功能层测试
 1. `sig24131_test` 后先 `write 0`：输出 `write_config: OK` 且 `cfg gain=2 ref=2 iref=1 mux_p=0 mux_n=11 rate=0x02`（枚举值：GAIN_4=2、REF_INTERNAL_2V5=2、MUX_AVSS=11、RATE_10=0x02）。若为 `ERR_IO`，回查供电、SPI 波形与片选；若为 `ERR_VERIFY`，说明写后回读比特不一致（驱动已做读回校验）。
 2. `read 0`：打印 `ch0 raw dec=... hex=0x...`。输入短路/已知电压时码值应落在预期量级；若恒为 0xFFFFFF/0x000000 等极端值，检查前端接线或 MUX 配置。
 3. `samples 0 8`：在输入稳定时观察 `min/max/span`；`span <= 4096` 判为 `stability: PASS`，否则 `FAIL`（阈值定义在 `board_test/sig24131_test.c`）。`run 0` 在所有读写成功且稳定性 PASS 时输出 `sig24131_test: PASS`。
+4. 寄存器级自由实验（如 burnout 与 vbias 四格矩阵）：`write 0` 后测试配置对应 CONF0=`0x010000`、CONF1=`0x22020B`；CONF0 bit11 为 burnout（BCS）、bit19 为 vbias。先 `cfg 0` 确认基线，再按需原始写 CONF0 并用 `cfg 0` 读回验证，例如 `cfg0 0 010000`（vbias off/burnout off）、`cfg0 0 090000`（vbias on/burnout off）、`cfg0 0 010800`（vbias off/burnout on）、`cfg0 0 090800`（vbias on/burnout on），随后用 `read 0` 或 `samples 0 8` 记录原始码。`cfg1 0 22020B` 可原始写 CONF1；非法 hex 或超过 `0xFFFFFF` 的值输出 `bad arguments (type help)`。注意原始写之后任何 `write`/`run` 都会按测试配置重写 CONF0/CONF1 并覆盖这些值，退出再进入用例的 setup 也会复位器件。
 
 ### i2c_test —— 软件 I2C 总线（PA1=SDA，PA2=SCL）
 

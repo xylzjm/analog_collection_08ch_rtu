@@ -21,6 +21,18 @@
 /** @brief 配置写入后等待两次转换落定的时间。 */
 #define SIG_TEST_SETTLE_MS 250U
 
+/** @brief CONF0/CONF1 的寄存器地址（5 位命令字段中的地址）。 */
+#define SIG_TEST_REG_CONF0 0x01U
+#define SIG_TEST_REG_CONF1 0x02U
+
+/** @brief 寄存器读写命令字节与 24 位寄存器值上限。 */
+#define SIG_TEST_CMD_WRITE_REG 0x20U
+#define SIG_TEST_CMD_READ_REG  0x40U
+#define SIG_TEST_REG_MAX       0xFFFFFFUL
+
+/** @brief 原始寄存器帧最大 hex 字符数（含可选 0x 前缀之外的有效位）。 */
+#define SIG_TEST_REG_HEX_DIGITS_MAX 8U
+
 static uint8_t s_ready;
 
 static char const* sig_status_name(sig24131_status_t status)
@@ -76,6 +88,155 @@ static void ensure_ready(void)
     if ( s_ready == 0U ) {
         sig_setup();
     }
+}
+
+/**
+ * @brief 解析 24 位寄存器原始值（纯 hex 或 0x 前缀，允许前导零）。
+ *
+ * @param text  数字文本。
+ * @param value 解析结果输出。
+ * @return 合法且不超过 0xFFFFFF 返回 1，否则返回 0。
+ */
+static uint8_t sig_reg_hex_parse(char const* text, uint32_t* value)
+{
+    uint32_t result;
+    uint32_t digit;
+    uint8_t digits;
+    char c;
+
+    if ( (text[0] == '0') && ((text[1] == 'x') || (text[1] == 'X')) ) {
+        text = &text[2];
+    }
+    if ( *text == '\0' ) {
+        return 0U;
+    }
+    result = 0U;
+    digits = 0U;
+    while ( *text != '\0' ) {
+        c = *text;
+        if ( (c >= '0') && (c <= '9') ) {
+            digit = (uint32_t)(c - '0');
+        } else if ( (c >= 'a') && (c <= 'f') ) {
+            digit = (uint32_t)((c - 'a') + 10);
+        } else if ( (c >= 'A') && (c <= 'F') ) {
+            digit = (uint32_t)((c - 'A') + 10);
+        } else {
+            return 0U;
+        }
+        if ( digits >= SIG_TEST_REG_HEX_DIGITS_MAX ) {
+            return 0U;
+        }
+        if ( result > ((SIG_TEST_REG_MAX - digit) / 16U) ) {
+            return 0U;
+        }
+        result = (result * 16U) + digit;
+        ++digits;
+        ++text;
+    }
+    *value = result;
+    return 1U;
+}
+
+/**
+ * @brief 通过器件端口发送一帧 4 字节寄存器访问。
+ *
+ * 库的 write_register/read_register 是静态内部函数，没有公开的寄存器级
+ * API；这里复用 sig24131_t.port 的片选与 SPI 回调，按手册帧格式收发。
+ */
+static sig24131_status_t sig_reg_transact(sig24131_t* dev,
+                                          const uint8_t* tx,
+                                          uint8_t* rx)
+{
+    sig24131_status_t status;
+
+    if ( dev == NULL || dev->port.cs_assert == NULL
+         || dev->port.cs_release == NULL || dev->port.spi_transfer == NULL ) {
+        return SIG24131_ERR_ARG;
+    }
+    status = dev->port.cs_assert(dev->port.ctx);
+    if ( status != SIG24131_OK ) {
+        return status;
+    }
+    status = dev->port.spi_transfer(dev->port.ctx, tx, rx, 4U);
+    if ( dev->port.cs_release(dev->port.ctx) != SIG24131_OK
+         && status == SIG24131_OK ) {
+        status = SIG24131_ERR_IO;
+    }
+    return status;
+}
+
+/**
+ * @brief 原始写入 24 位寄存器。
+ *
+ * 原始写不经过 sig24131_config_t：之后任何重配置（write/run 等）都会按
+ * 测试配置重写 CONF0/CONF1 并覆盖这里的值；写后用 cfg 读回验证。
+ */
+static sig24131_status_t sig_reg_write(sig24131_t* dev,
+                                       uint8_t address,
+                                       uint32_t value)
+{
+    uint8_t tx[4];
+    uint8_t rx[4] = {0U};
+
+    if ( value > SIG_TEST_REG_MAX ) {
+        return SIG24131_ERR_ARG;
+    }
+    tx[0] = (uint8_t)(SIG_TEST_CMD_WRITE_REG | address);
+    tx[1] = (uint8_t)(value >> 16);
+    tx[2] = (uint8_t)(value >> 8);
+    tx[3] = (uint8_t)value;
+    return sig_reg_transact(dev, tx, rx);
+}
+
+/**
+ * @brief 原始读取 24 位寄存器（真实 SPI 读回，不回显入参）。
+ */
+static sig24131_status_t sig_reg_read(sig24131_t* dev,
+                                      uint8_t address,
+                                      uint32_t* value)
+{
+    uint8_t tx[4];
+    uint8_t rx[4] = {0U};
+    sig24131_status_t status;
+
+    if ( value == NULL ) {
+        return SIG24131_ERR_ARG;
+    }
+    tx[0]  = (uint8_t)(SIG_TEST_CMD_READ_REG | address);
+    tx[1]  = 0U;
+    tx[2]  = 0U;
+    tx[3]  = 0U;
+    status = sig_reg_transact(dev, tx, rx);
+    if ( status == SIG24131_OK ) {
+        *value = ((uint32_t)rx[1] << 16) | ((uint32_t)rx[2] << 8)
+                 | (uint32_t)rx[3];
+    }
+    return status;
+}
+
+static void sig_raw_config_print(sig24131_t* dev, uint8_t channel)
+{
+    uint32_t conf0;
+    uint32_t conf1;
+    sig24131_status_t status;
+
+    status = sig_reg_read(dev, SIG_TEST_REG_CONF0, &conf0);
+    if ( status != SIG24131_OK ) {
+        (void)SEGGER_RTT_printf(0U, "ch%u read cfg0: %s\r\n",
+                                (unsigned)channel,
+                                sig_status_name(status));
+        return;
+    }
+    status = sig_reg_read(dev, SIG_TEST_REG_CONF1, &conf1);
+    if ( status != SIG24131_OK ) {
+        (void)SEGGER_RTT_printf(0U, "ch%u read cfg1: %s\r\n",
+                                (unsigned)channel,
+                                sig_status_name(status));
+        return;
+    }
+    (void)SEGGER_RTT_printf(0U, "ch%u cfg0=0x%06X cfg1=0x%06X\r\n",
+                            (unsigned)channel, (unsigned)conf0,
+                            (unsigned)conf1);
 }
 
 static void sig_config_print(sig24131_t* dev, uint8_t channel)
@@ -191,6 +352,28 @@ static void sig_run(uint8_t channel)
     sig_teardown();
 }
 
+/** @brief 解析 cfg0/cfg1 的 "[ch] <hex>" 参数（通道缺省为 0）。 */
+static uint8_t sig_cfg_write_arg_parse(char* tok[],
+                                       uint8_t argc,
+                                       uint32_t* channel,
+                                       uint32_t* value)
+{
+    if ( argc == 2U ) {
+        *channel = 0U;
+        return sig_reg_hex_parse(tok[1], value);
+    }
+    if ( argc == 3U ) {
+        if ( bt_u32_parse(tok[1], channel) == 0U ) {
+            return 0U;
+        }
+        if ( *channel >= BOARD_CHANNEL_COUNT ) {
+            return 0U;
+        }
+        return sig_reg_hex_parse(tok[2], value);
+    }
+    return 0U;
+}
+
 void sig24131_test_help(void)
 {
     (void)SEGGER_RTT_printf(0U,
@@ -202,6 +385,12 @@ void sig24131_test_help(void)
                             "  write <ch>        write test config + readback verify\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  readcfg <ch>      read back config fields\r\n");
+    (void)SEGGER_RTT_printf(0U,
+                            "  cfg0 [ch] <hex>   write raw CONF0 (24-bit hex)\r\n");
+    (void)SEGGER_RTT_printf(0U,
+                            "  cfg1 [ch] <hex>   write raw CONF1 (24-bit hex)\r\n");
+    (void)SEGGER_RTT_printf(0U,
+                            "  cfg [ch]          read raw CONF0/CONF1 (default ch 0)\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  read <ch>         read one raw conversion code\r\n");
     (void)SEGGER_RTT_printf(0U,
@@ -217,6 +406,7 @@ void sig24131_test_exec(char* tok[], uint8_t argc)
 {
     uint32_t channel;
     uint32_t count;
+    uint32_t value;
     sig24131_t* dev;
     sig24131_config_t config;
     sig24131_status_t status;
@@ -262,6 +452,44 @@ void sig24131_test_exec(char* tok[], uint8_t argc)
         ensure_ready();
         sig_config_print(sig24131_board_get_device((uint8_t)channel),
                          (uint8_t)channel);
+        return;
+    }
+    if ( (bt_str_eq(tok[0], "cfg0") != 0U)
+         || (bt_str_eq(tok[0], "cfg1") != 0U) ) {
+        if ( sig_cfg_write_arg_parse(tok, argc, &channel, &value) == 0U ) {
+            bt_error_print();
+            return;
+        }
+        ensure_ready();
+        dev = sig24131_board_get_device((uint8_t)channel);
+        if ( bt_str_eq(tok[0], "cfg0") != 0U ) {
+            status = sig_reg_write(dev, SIG_TEST_REG_CONF0, value);
+            (void)SEGGER_RTT_printf(0U, "ch%u cfg0 write: %s\r\n",
+                                    (unsigned)channel,
+                                    sig_status_name(status));
+        } else {
+            status = sig_reg_write(dev, SIG_TEST_REG_CONF1, value);
+            (void)SEGGER_RTT_printf(0U, "ch%u cfg1 write: %s\r\n",
+                                    (unsigned)channel,
+                                    sig_status_name(status));
+        }
+        return;
+    }
+    if ( bt_str_eq(tok[0], "cfg") != 0U ) {
+        if ( argc == 1U ) {
+            channel = 0U;
+        } else if ( (argc == 2U) && (bt_u32_parse(tok[1], &channel) != 0U) ) {
+        } else {
+            bt_error_print();
+            return;
+        }
+        if ( channel >= BOARD_CHANNEL_COUNT ) {
+            bt_error_print();
+            return;
+        }
+        ensure_ready();
+        sig_raw_config_print(sig24131_board_get_device((uint8_t)channel),
+                             (uint8_t)channel);
         return;
     }
     if ( bt_str_eq(tok[0], "read") != 0U ) {
