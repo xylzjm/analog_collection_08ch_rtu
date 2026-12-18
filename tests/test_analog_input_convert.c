@@ -232,13 +232,22 @@ static void test_sample_dispatch(void)
 
 static void test_wire_verdicts(void)
 {
-    /* 热电偶：断路电流把码值推过阈值。 */
-    CHECK(analog_input_convert_thermocouple_wire(0x600001)
+    /*
+     * 热电偶：检测相 gain=1、VREF=2.5 V，阈值 0x300000（0.9375 V）取在
+     * 健康上限（K 型满量程 EMF≈54.9 mV）与 vbias=1＋burnout 开路稳态锚
+     * 0x5648C8（≈1.685 V，单端 P≈3.3 V／N≈1.625 V）之间。
+     */
+    CHECK(ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD == 0x300000L);
+    CHECK(analog_input_convert_thermocouple_wire(0x300001)
           == ANALOG_INPUT_WIRE_BROKEN);
-    CHECK(analog_input_convert_thermocouple_wire(-0x600001)
+    CHECK(analog_input_convert_thermocouple_wire(-0x300001)
           == ANALOG_INPUT_WIRE_BROKEN);
-    CHECK(analog_input_convert_thermocouple_wire(0x500000)
+    CHECK(analog_input_convert_thermocouple_wire(0x300000)
           == ANALOG_INPUT_WIRE_NORMAL);
+    CHECK(analog_input_convert_thermocouple_wire(0x50000)
+          == ANALOG_INPUT_WIRE_NORMAL);
+    CHECK(analog_input_convert_thermocouple_wire(0x5648C8)
+          == ANALOG_INPUT_WIRE_BROKEN);
 
     /*
      * PT100 单端共模指纹：阈值 0x70A3D7（2.2 V）位于健康最坏

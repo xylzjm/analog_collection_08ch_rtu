@@ -66,7 +66,7 @@
 | 类别 | 要求 |
 | --- | --- |
 | 外部输入 | Modbus RTU 帧（9600 8N1，USART1 ISR）；TMP75 温度（软 I2C）；8 通道 SIG24131 采样（SPI1） |
-| 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s + 切换空窗（稳定规则：每相建立 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2；`enable`→`check` PENDING 循环→`disable` 三步非阻塞契约；TC/PT100 检测相统一固定 100 Hz，PT100 每相 settle=20 ms、检测相窗口恒约 40 ms（P/N 两相各 20 ms），TC 检测相等待 200 ms（burnout 充电）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测到首个测量值 PT100 = 40 ms + 通道 settle、TC = 200 ms + 通道 settle（通道 100 Hz 时 60/220 ms，默认 10 Hz 时 240/400 ms））；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
+| 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s + 切换空窗（稳定规则：每相建立 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2；`enable`→`check` PENDING 循环→`disable` 三步非阻塞契约；TC/PT100 检测相统一固定 100 Hz，PT100 每相 settle=20 ms、检测相窗口恒约 40 ms（P/N 两相各 20 ms），TC 检测相等待 200 ms（vbias=1 偏置下的保守等待，待上板验证后可评估缩短）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测到首个测量值 PT100 = 40 ms + 通道 settle、TC = 200 ms + 通道 settle（通道 100 Hz 时 60/220 ms，默认 10 Hz 时 240/400 ms））；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
 | 最坏突发 | 启动 ≤8×`CONFIG_SET_SIG`；写帧限单通道块（1 帧 1 条配置事件）；测量发布 8×100 Hz = 800 事件/s |
 | 最长 RTC | 通道采样步 ≤ 1 ms；冷端步 ≤ 3 ms；Modbus 读帧 ≤ 0.5 ms；写帧（含同步固化）≤ 30 ms |
 | RAM 预算 | 新增 ≈ 5.2~5.7 KB，目标总占用 ≤ 10/16 KB |

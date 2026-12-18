@@ -140,20 +140,20 @@ elog_* / FDB_PRINT / printf
 - 默认采样率 10 Hz；配置后需要 2 个转换周期稳定。
 - 本板采样率上限 100 Hz（`ANALOG_INPUT_BOARD_MAX_SAMPLE_RATE_MILLIHZ`，即 `ANALOG_INPUT_BOARD_RATE_100_HZ`）：SIG24131 本身可到 9.6 kHz，但前端切换、8 通道轮询和遥测链路都按 100 Hz 设计，更高速率由 `analog_input_configure()` 返回 `ANALOG_INPUT_ERR_UNSUPPORTED`。
 - 速率单位 mHz，可用档位 2.5 Hz 至 100 Hz，见 `ANALOG_INPUT_BOARD_RATE_*`。
-- 热电偶断线检测使用 burnout 电流（bcs=1）并关闭 vbias（vbias=0）。
+- 热电偶断线检测使用 burnout 电流（bcs=1）并打开 vbias（vbias=1）：vbias 提供低阻偏置加速输入电容充电，vbias=0 虽能让差模饱和到电源轨，但 burnout 小电流充输入电容太慢。
 
 #### PT100 断线检测（单端共模指纹 v2，2026-12-18 台架定案）
 
 - 旧"测量参考电阻压降"方案废弃：厂家确认 SIG24131 测不了参考端电压（读数 2.496 V 为假值）；旧比例阈值函数与相关常量已清除。
 - 新方案为两发单端对地采样：内部 2.5 V 基准、gain=1、BUF=1（`input_buffer_enable=1`）、IDAC 500 µA×2 与 fast_startup 继承测量配置。P 相对地 `mux_p=AIN5/mux_n=AVSS`，N 相对地 `mux_p=AIN4/mux_n=AVSS`；REF_EN=0（不驱动 REFP 节点，台架实测验证可用，以台架为准）。
-- 台架配置锚（检测相固定 100 Hz）：cfg0=`0x04868B`（BUF=1）；P 相 cfg1=`0x200C5B`；N 相 cfg1=`0x200C4B`；TC 断线 cfg1=`0x200C54`。
+- 台架配置锚（检测相固定 100 Hz）：cfg0=`0x04868B`（BUF=1）；P 相 cfg1=`0x200C5B`；N 相 cfg1=`0x200C4B`；TC 断线 cfg0=`0x0D8800`（fast_startup+vbias+iref+buf+burnout）、cfg1=`0x200C54`。
 - 实测码指纹（健康 400 Ω，BUF=0 台架实测；BUF=1 配置下读数与回读待上板复核，预期电平不变）：P=`0x61FBA2`（1.9137 V）、N=`0x53F42B`（1.6397 V）；断 AIN_P：P=`0x7FFFFF`（正饱和）、N≈0.82 V（`0x29FCCF`）；断 AIN_N 对称；断 AIN_REF（回流，含 P+N / P+REF / N+REF / 三线全断）：两脚均 `0x7FFFFF`；元件本体烧断≈断 P。
 - 判据是每脚"饱和/未饱和"二值。阈值是精确 2.2 V（码 `0x70A3D7`，约 7381975），接近健康最坏 `0x61FBA2`（1.914 V）与满量程 `0x7FFFFF`（2.5 V）两端点的中值（真中点 `0x70FDD0`≈2.2069 V）（`analog_input_convert_rtd_wire_saturated()`）；禁止使用 `0x600000`（1.875 V，低于健康读数会误判）。
 - 四态映射（细分对外状态码）：都不饱和→NORMAL；仅 P 饱和→BROKEN_LEAD_P（状态 3）；仅 N 饱和→BROKEN_LEAD_N（状态 4）；两脚都饱和→BROKEN_RETURN（状态 5，含多线全断）。泛型 BROKEN_LEAD 兜底映射状态 3；PT100 泛型 BROKEN 映射状态 7（硬件错误）。
-- 检测分 P/N 两相非阻塞推进：`enable_break_detection()` 写 P 相并返回建立延迟；`check_wire_break()` 第一次读 P 相、写 N 相并返回 `ANALOG_INPUT_PENDING`+`wait_ms`，到期第二次读 N 相并返回最终结果；`disable_break_detection()` 写回测量配置。TC/PT100 检测相统一固定 100 Hz（100000 mHz，DR 码 `0x0C`），不再随通道速率。PT100 P/N 两相各按 2 转换建立，每相 settle=20 ms，检测相窗口恒约 40 ms（P/N 两相各 20 ms，不再随通道速率）；TC 检测相固定等待 200 ms（`ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS`，burnout 小电流充输入电容需约 200 ms，台架 10 Hz×2 转换口径验证；100 Hz 数据率可保留）。`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），故从进入检测到首个测量值：PT100 = 40 ms + 通道 settle、TC = 200 ms + 通道 settle（通道 100 Hz 时 60/220 ms，默认 10 Hz 时 240/400 ms）。
-- 待验证注记：TC 100 Hz 检测相读数稳定性已上板确认（稳态读数 `0x7FFFFF`；此前 20 ms 误判 NORMAL 是充电等待不足，已改为 200 ms）；PT100 100 Hz 检测相读数稳定性与 2 转换建立尚未上板验证（原台架锚是 10 Hz 验的），需上板复核；BUF=1 配置下读数与回读待上板复核（预期电平不变）；若不稳回退固定 10 Hz（锚 P 相 `0x20025B`/N 相 `0x20024B`）。
+- 检测分 P/N 两相非阻塞推进：`enable_break_detection()` 写 P 相并返回建立延迟；`check_wire_break()` 第一次读 P 相、写 N 相并返回 `ANALOG_INPUT_PENDING`+`wait_ms`，到期第二次读 N 相并返回最终结果；`disable_break_detection()` 写回测量配置。TC/PT100 检测相统一固定 100 Hz（100000 mHz，DR 码 `0x0C`），不再随通道速率。PT100 P/N 两相各按 2 转换建立，每相 settle=20 ms，检测相窗口恒约 40 ms（P/N 两相各 20 ms，不再随通道速率）；TC 检测相固定等待 200 ms（`ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS`，vbias=1 偏置下的保守等待，待上板验证后可评估缩短；100 Hz 数据率可保留）。`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），故从进入检测到首个测量值：PT100 = 40 ms + 通道 settle、TC = 200 ms + 通道 settle（通道 100 Hz 时 60/220 ms，默认 10 Hz 时 240/400 ms）。
+- 待验证注记：历史 vbias=0 配置稳态可饱和到 `0x7FFFFF`，但 burnout 小电流充输入电容太慢，20/200 ms 均未到轨（10 板实测 200 ms 仍不足）；2026-12-18 起改用 vbias=1（开路稳态锚 `0x5648C8`≈1.685 V），其读数与 200 ms 等待待上板复核；PT100 100 Hz 检测相读数稳定性与 2 转换建立尚未上板验证（原台架锚是 10 Hz 验的），需上板复核；BUF=1 配置下读数与回读待上板复核（预期电平不变）；若不稳回退固定 10 Hz（锚 P 相 `0x20025B`/N 相 `0x20024B`）。
 - 失败语义 v3：configure/enable/check 写 N 相/disable 的配置写失败为 fail-stop——`mark_unconfigured()` + phase=IDLE + 返回错误（CONF0 成/CONF1 败无回滚，必须全量 configure 重写）；AO 发布状态 7 并发布 `CFG_APPLIED_SIG {applied=0}` 后降级 Unconfigured，等上位机同值重写重试。check 读原始码失败不改配置，仅 phase=IDLE 并返回错误（AO 发布 7 后调用 disable 写回测量，成功则进 Settling 本轮放弃、下窗口再检，失败则降级 Unconfigured）。
-- 热电偶开路（burnout）机理与判据（2026-12-18 全通道台架实测，万用表＋ADC 码值双仪表锚定）：断线检测配置下开路端 AIN_P 被 burnout 源烧到 3.3 V 电源轨；vbias=0 时 AIN_N 不被抬高，开路差模为 3.3 V 电源轨，ADC 恒正饱和于 0x7FFFFF，恒判 BROKEN；接通热电偶时回路信号为 mV 级，恒判 NORMAL，两侧余量充足。因此现行阈值 0x600000（1.875 V）保留不改，无需重定标；若 vbias=1，AIN_N 被抬到约 1.63 V 半轨，差模约 1.65 V 低于阈值，会漏判为 NORMAL。设计边界：高阻或半断等非理想开路不保证判出。
+- 热电偶开路（burnout）机理与判据（2026-12-18 全通道台架实测，万用表＋ADC 码值双仪表锚定；同日拍板改用 vbias=1）：检测配置为 vbias=1＋burnout（bcs=1），cfg0=`0x0D8800`（bit19 vbias、bit18 fast_startup、bit16 iref、bit15 buf、bit11 burnout），cfg1=`0x200C54`（100 Hz、gain=1、内部 2.5 V 基准、AIN5/AIN4）。开路时 vbias 低阻偏置将 AIN_N 抬到≈1.625 V、burnout 将 AIN_P 拉到≈3.3 V 电源轨，稳定差模≈1.685 V（码 `0x5648C8`），高于阈值 `0x300000`（0.9375 V）判 BROKEN；接通热电偶时回路信号为 mV 级（K 型满量程 EMF≈54.9 mV），恒判 NORMAL。阈值 `0x300000`（0.9375 V，检测相 gain=1、VREF=2.5 V，码=0.9375/2.5×2^23）取在健康上限与开路锚 `0x5648C8` 之间，两侧余量充足；旧阈值 `0x600000`（1.875 V）高于 vbias=1 开路 1.685 V 会恒判 NORMAL，已废弃。历史：vbias=0 时开路差模为 3.3 V 电源轨、ADC 饱和于 `0x7FFFFF`，但 burnout 小电流充输入电容太慢（20/200 ms 均未到轨）；vbias=1 提供低阻偏置、充电更快，故改为打开 vbias。设计边界：高阻或半断等非理想开路不保证判出。
 
 ### Modbus RTU
 

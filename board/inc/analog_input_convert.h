@@ -229,7 +229,7 @@ static inline analog_input_status_t analog_input_convert_sample(
  * @brief 一次热电偶 burnout 检查的接线判定。
  *
  * @param sample_code 有符号 24 位转换码值。
- * @return 超出 burnout 阈值时为 ANALOG_INPUT_WIRE_BROKEN，否则为正常。
+ * @return 绝对值超出 TC 断线阈值时为 ANALOG_INPUT_WIRE_BROKEN，否则为正常。
  */
 static inline analog_input_wire_status_t analog_input_convert_thermocouple_wire(
     int32_t sample_code)

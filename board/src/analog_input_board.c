@@ -139,9 +139,11 @@ static void fill_break_config(sig24131_config_t* adc,
             adc->gain                = SIG24131_GAIN_1;
             adc->input_buffer_enable = 1U;
             adc->burnout_enable      = 1U;
-            adc->vbias_enable        = 0U;
-            /* 断线检测必须关 vbias：vbias 分压会把开路差模压到 1.65 V、低于阈值漏判；
-             * 关闭后开路差模为电源轨，ADC 恒饱和，可靠判为断线。 */
+            adc->vbias_enable        = 1U;
+            /* vbias=1 提供低阻偏置、充电快：开路时 AIN_P≈3.3 V 电源轨、
+             * AIN_N≈1.625 V，差模稳定≈1.685 V（码 0x5648C8），高于阈值 0x300000
+             * 判 BROKEN。vbias=0 虽能饱和到电源轨，但 burnout 小电流充输入电容
+             * 太慢（20/200 ms 均未到轨，历史实测）。 */
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
@@ -193,7 +195,7 @@ static uint8_t has_break_detection(analog_input_type_t type)
 /**
  * @brief 断线检测相的统一数据率：固定 100 Hz（TC 与 PT100 检测相都适用）。
  *
- * 恢复测量仍按通道原速率；TC 检测相等待由充电常数单独决定（见
+ * 恢复测量仍按通道原速率；TC 检测相等待单独决定（见
  * ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS），PT100 仍按 2 转换建立。
  */
 static uint32_t detection_rate_millihz(void)
@@ -327,7 +329,7 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
             detection_rate);
     } else {
         instance->wire_phase = WIRE_IDLE;
-        /* TC 开路靠 burnout 小电流充输入电容，2 转换@100 Hz 不够。 */
+        /* TC 检测相：vbias=1 偏置下的保守等待，2 转换@100 Hz 不够保险。 */
         *first_check_delay_ms = ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS;
     }
     return ANALOG_INPUT_OK;

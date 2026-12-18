@@ -89,15 +89,23 @@ extern "C" {
 /** @brief 配置变更后所需的转换次数。 */
 #define ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS 2U
 
-/** @brief 热电偶开路幅值阈值。 */
-#define ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD 0x600000L
+/**
+ * @brief 热电偶开路幅值阈值（检测相 gain=1、VREF=2.5 V）。
+ *
+ * 码值 = 0.9375 V / 2.5 V * 2^23 = 0x300000。台架锚（2026-12-18，
+ * vbias=1＋burnout）：开路稳态差模 0x5648C8（1.685 V，单端 AIN_P≈3.3 V、
+ * AIN_N≈1.625 V）；健康 K 型满量程 EMF≈54.9 mV（加余量仍远低于 0.1 V）。
+ * 阈值位于健康上限与开路锚之间且两侧余量充足。旧阈值 0x600000（1.875 V）
+ * 高于 vbias=1 开路 1.685 V 会恒判 NORMAL，已废弃。
+ */
+#define ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD 0x300000L
 
 /**
  * @brief 热电偶断线检测相建立等待时间，单位毫秒。
  *
- * 开路饱和依赖 burnout 小电流给输入电容充电到轨，约需 200 ms（台架
- * 10 Hz × 2 转换口径验证）；检测相数据率仍保留 100 Hz，仅等待单独拉长，
- * 20 ms 只充到中段会误判 NORMAL。
+ * vbias=1 偏置下的保守等待，待上板验证后可评估缩短：vbias=1 提供低阻偏置、
+ * 充电更快，但真实建立时间尚未实测，先保留 200 ms；检测相数据率仍为 100 Hz。
+ * 历史：vbias=0 时 burnout 小电流充输入电容太慢，20/200 ms 均未到轨。
  */
 #define ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS 200U
 
