@@ -129,6 +129,9 @@ static void fill_break_config(sig24131_config_t* adc,
             adc->gain                = SIG24131_GAIN_1;
             adc->input_buffer_enable = 1U;
             adc->burnout_enable      = 1U;
+            adc->vbias_enable        = 0U;
+            /* 断线检测必须关 vbias：vbias 分压会把开路差模压到 1.65 V、低于阈值漏判；
+             * 关闭后开路差模为电源轨，ADC 恒饱和，可靠判为断线。 */
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
