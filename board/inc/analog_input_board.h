@@ -92,6 +92,15 @@ extern "C" {
 /** @brief 热电偶开路幅值阈值。 */
 #define ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD 0x600000L
 
+/**
+ * @brief 热电偶断线检测相建立等待时间，单位毫秒。
+ *
+ * 开路饱和依赖 burnout 小电流给输入电容充电到轨，约需 200 ms（台架
+ * 10 Hz × 2 转换口径验证）；检测相数据率仍保留 100 Hz，仅等待单独拉长，
+ * 20 ms 只充到中段会误判 NORMAL。
+ */
+#define ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS 200U
+
 /** @brief 绑定到一个 SIG24131 通道的模拟输入对象。 */
 typedef struct {
     analog_input_t base;      /**< 接口基对象；必须位于首位。 */

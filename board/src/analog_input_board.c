@@ -193,7 +193,8 @@ static uint8_t has_break_detection(analog_input_type_t type)
 /**
  * @brief 断线检测相的统一数据率：固定 100 Hz（TC 与 PT100 检测相都适用）。
  *
- * 恢复测量仍按通道原速率；检测相读数稳定性与 2 转换建立待上板复核。
+ * 恢复测量仍按通道原速率；TC 检测相等待由充电常数单独决定（见
+ * ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS），PT100 仍按 2 转换建立。
  */
 static uint32_t detection_rate_millihz(void)
 {
@@ -322,11 +323,13 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
     if ( self->config.type == ANALOG_INPUT_TYPE_PT100 ) {
         instance->wire_phase       = WIRE_P;
         instance->wire_p_saturated = 0U;
+        *first_check_delay_ms      = analog_input_convert_settle_delay_ms(
+            detection_rate);
     } else {
         instance->wire_phase = WIRE_IDLE;
+        /* TC 开路靠 burnout 小电流充输入电容，2 转换@100 Hz 不够。 */
+        *first_check_delay_ms = ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS;
     }
-    *first_check_delay_ms = analog_input_convert_settle_delay_ms(
-        detection_rate);
     return ANALOG_INPUT_OK;
 }
 
