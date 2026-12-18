@@ -253,7 +253,7 @@ static void sig_config_print(sig24131_t* dev, uint8_t channel)
     }
     (void)SEGGER_RTT_printf(
         0U,
-        "ch%u cfg gain=%u ref=%u iref=%u mux_p=%u mux_n=%u rate=0x%02X\r\n",
+        "ch%u cfg gain=%u ref=%u inter_ref_en=%u mux_p=%u mux_n=%u rate=0x%02X\r\n",
         (unsigned)channel, (unsigned)config.gain,
         (unsigned)config.reference,
         (unsigned)config.internal_reference_enable,
