@@ -78,6 +78,8 @@ static void fill_config(sig24131_config_t* adc,
 {
     sig24131_default_config(adc);
 
+    /* 开启 SIG24131 快速启动模式（CONF0 bit18 FAST_ON）；该配置组合已在台架验证通过。 */
+    adc->fast_startup = 1U;
     switch ( type ) {
         case ANALOG_INPUT_TYPE_THERMOCOUPLE:
 
