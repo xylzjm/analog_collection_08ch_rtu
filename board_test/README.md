@@ -30,7 +30,7 @@ analog_input_function_test   进入模拟输入功能层测试
 - 数值参数接受十进制或 `0x` 前缀十六进制（`i2c_test probe`、`spi_test` 的频率档等）。
 - 每个用例都有独立的 setup/teardown：setup 复位自身使用的外设与引脚（SPI 相关用例会拉高全部片选，其中 `sig24131_test`/`analog_input_function_test` 另会在 setup 中复位全部 SIG24131 器件；I2C 用例会释放 SDA/SCL 并重新初始化总线），teardown 在每个 `run` 结束或 `back` 时执行，用例之间不会残留外设状态。
 - `run` 是自包含的一键流程：先清理旧状态，再 setup、执行、输出判读结果、teardown；交互式子命令首次执行时自动 setup，`back` 时统一清理。
-- teardown 只复位 MCU 侧外设与引脚（SPI1 复位、片选高、CV/COM 低），不回写 SIG24131 器件寄存器；每次 setup 都会复位全部器件兜底。仅当 `burnout` 的 `disable_break` 通信失败时可能短暂遗留 burnout 电流，重进用例即被复位。
+- teardown 只复位 MCU 侧外设与引脚（SPI1 复位、片选高、CV/COM 低），不回写 SIG24131 器件寄存器；每次 setup 都会复位全部器件兜底。仅当 `burnout` 的 `disable_break` 写失败时可能短暂遗留检测配置（TC burnout 电流或 PT100 P/N 单端检测相），重进用例即被复位。
 
 ## 6 个用例与分工
 
@@ -138,12 +138,12 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 
 ### analog_input_function_test —— 模拟输入功能层（新板断线阈值定标量测台）
 
-通过 `analog_input_board` 接口按输入类型配置通道，输出测量模式下的 24 位原始码值，以及 TC/PT100 在 burnout（断线检测）打开与关闭时的原始码与接线判定，用于采集开路/短路/接源各接线状态下的码值、定标新板断线阈值。默认采样率使用板级默认 10 Hz；`cfg`/`run` 内按接口返回的 `first_conversion_delay_ms`（2 个转换周期，约 200 ms）等待落定。
+通过 `analog_input_board` 接口按输入类型配置通道，输出测量模式下的 24 位原始码值，以及 TC/PT100 在断线检测打开与关闭时的原始码与接线判定，用于核对台架指纹与板级阈值。默认采样率使用板级默认 10 Hz；`cfg`/`run` 内按接口返回的 `first_conversion_delay_ms`（2 个转换周期，约 200 ms）等待落定；TC/PT100 检测相统一固定 100 Hz（每相 settle=20 ms，PT100 检测相窗口恒约 40 ms、TC 检测相约 20 ms）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测到首个测量值 PT100 = 40 ms + 通道 settle、TC = 20 ms + 通道 settle（通道 100 Hz 时 60/40 ms，默认 10 Hz 时 240/220 ms）。PT100 断线检查按三步非阻塞契约推进（`check_wire_break` 返回 `PENDING` 时等 `wait_ms` 再调），用例在循环中完成 P/N 两相。
 
 类型与转换上下文（仅用于显示 `value=`，原始码是量测台主输出）：
 
-- `tc`：热电偶类型 K，冷端固定 25.000°C，`value` 单位为 °C；断线检测为 burnout 电流模式且关闭 vbias。
-- `pt100`：比例式三线 PT100，激励 500 uA，`value` 单位为 °C；断线检测测量参考电阻电压。
+- `tc`：热电偶类型 K，冷端固定 25.000°C，`value` 单位为 °C；断线检测为 burnout 电流模式且关闭 vbias（检测相固定 100 Hz，cfg1=0x200C54）。
+- `pt100`：比例式三线 PT100，激励 500 uA，`value` 单位为 °C；断线检测为 P/N 单端共地两相（内部 2.5 V 基准、gain=1、BUF=0、IDAC 500 uA×2 与 fast_startup 继承测量配置；P 相 AIN5/AVSS，N 相 AIN4/AVSS，检测相固定 100 Hz：cfg0=0x04068B、cfg1=0x200C5B/0x200C4B；TC 断线 cfg1=0x200C54）。待上板复核注记：100 Hz 检测相读数稳定性与 2 转换建立尚未上板验证（原台架锚是 10 Hz 验的），上板复核；若不稳回退固定 10 Hz（锚 P 相 0x20025B / N 相 0x20024B）。
 - `ma` / `4-20ma`：4-20 mA 电流输入，PGA 增益 2，`value` 按 4..20 mA 直接显示 mA。
 - `v` / `0-10v`：0-10 V 电压输入，PGA 增益 1，`value` 按 0..10 V 直接显示 V。
 - 校准系数固定为 gain=1、offset=0；转换失败（例如开路导致 PT100 电阻非正）会打印 `convert=ERR_CONVERSION`，但原始码仍会打印。
@@ -152,7 +152,7 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 | --- | --- |
 | `cfg <type> <ch>` | 复位该通道 SIG24131、配置类型并等待，随后读 1 次并打印 `measure` 原始码与转换值 |
 | `read [n]` | 保持当前配置，重复读 n 次（默认 1，最大 50，间隔 100 ms），每次打印原始码与转换值 |
-| `burnout` | 对当前 TC/PT100 配置执行 burnout 开/关对比：`measure` -> `break`（含 `wire=`）-> `restore`；线性类型提示不支持 |
+| `burnout` | 对当前 TC/PT100 配置执行检测开/关对比：`measure` -> `break`（PT100 两相 `PENDING` 循环，最终含 `wire=`）-> `restore`；线性类型提示不支持 |
 | `run <type> <ch\|all>` | 自包含流程：setup/复位全部器件 -> 对单通道或全部通道配置、等待并打印（TC/PT100 自动包含 burnout 开/关对比）-> teardown |
 | `status` | 打印当前交互会话是否已配置及通道/类型 |
 
@@ -161,13 +161,15 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 1. 接线前确认通道与类型对应：热电偶使用差分 AIN5/AIN4 与 burnout；PT100 使用差分与 500 uA 激励/参考电阻；4-20 mA 与 0-10 V 使用 AIN0/AVSS 单端输入。`CV/COM` 前端开关由 `analog_input_configure()` 自动设置，teardown 恢复为低电平。
 2. 单次量测：`run tc 0` 或 `run pt100 0`。输出顺序为：
    - `ch0 measure: raw dec=... hex=0x... value=...`（关闭 burnout 的正常测量模式原始码）；
-   - `ch0 break: raw dec=... hex=0x... wire=...`（打开 burnout 的断线检测模式原始码与判定，`wire` 取 `NORMAL`/`BROKEN`/`BROKEN_LEAD`/`BROKEN_RETURN`）；
-   - `ch0 restore: raw ...`（关闭 burnout 后恢复测量模式的原始码，用于确认模式切换可逆）。
+   - `ch0 break: raw dec=... hex=0x... [pending wait=... ms | wire=...]`（断线检测模式原始码与判定，`wire` 取 `NORMAL`/`BROKEN`/`BROKEN_LEAD`/`BROKEN_LEAD_P`/`BROKEN_LEAD_N`/`BROKEN_RETURN`）；TC 一次即 `wire=`，PT100 先打印 P 相 `pending wait=... ms`，等待后打印 N 相与最终 `wire=`；
+   - `ch0 restore: raw ...`（关闭检测后恢复测量模式的原始码，用于确认模式切换可逆）。
 3. 连续量测：进入 `analog_input_function_test` 后执行 `cfg <type> <ch>`，之后改变外部接线，反复执行 `read 3` 或 `burnout`，无需每次重新配置；例如：
    - PT100：分别接 100 Ω 标准电阻（接源）、断开一根激励线（开路/断线）和短接输入（短路），记录 `measure`/`break` 的 `raw` 与 `wire=`；
    - 热电偶：分别接毫伏源/短接输入端与断开输入端，记录 `measure` 与 `break` 原始码；
    - 4-20 mA / 0-10 V：分别接电流/电压源、开路与短路，记录 `measure` 原始码（线性类型无断线检测，`wire=` 不参与）。
-4. 判读与定标：`measure`/`break` 的 `raw` 有符号十进制与低 24 位十六进制即量测用码值；`wire=NORMAL` 对应接源正常，开路/短路状态应使 `wire` 进入 `BROKEN*` 或原始码越过阈值。当前固件内置阈值集中在 `board/inc/analog_input_convert.h` 与 `board/inc/analog_input_board.h`（TC burnout 阈值 `0x600000`、PT100 参考电压比例 0.75/0.25）：TC 断线检测关 vbias 后开路恒饱和 `0x7FFFFF`、接通热电偶为 mV 级，`0x600000` 保留不改；PT100 仍按本量测台码值核验。
+4. 判读与定标：`measure`/`break` 的 `raw` 有符号十进制与低 24 位十六进制即量测用码值；`wire=NORMAL` 对应接源正常，开路/短路状态应使 `wire` 进入 `BROKEN*` 或原始码越过阈值。当前固件内置阈值集中在 `board/inc/analog_input_convert.h` 与 `board/inc/analog_input_board.h`：
+   - TC：burnout 关 vbias 后开路恒饱和 `0x7FFFFF`、接通热电偶为 mV 级，阈值 `0x600000`（1.875 V）保留不改。
+   - PT100：饱和阈值是精确 2.2 V（`0x70A3D7`，约 7381975），接近健康最坏 P=`0x61FBA2`/N=`0x53F42B` 与正满量程 `0x7FFFFF` 两端点的中值（真中点 `0x70FDD0`≈2.2069 V，禁用 `0x600000`）；断 AIN_P 为 P 饱和/N=`0x29FCCF`（约 0.82 V），断 AIN_N 对称，断 AIN_REF（含多线全断）两脚均饱和；四态映射为 NORMAL / BROKEN_LEAD_P（仅 P 饱和，状态 3；泛型 BROKEN_LEAD 兜底同码）/ BROKEN_LEAD_N（仅 N 饱和，状态 4）/ BROKEN_RETURN（都饱和，状态 5；PT100 泛型 BROKEN 映射状态 7）。检测配置写失败为 fail-stop（驱动标记未配置并返回错误），读失败不改配置仅回相位 IDLE。
 5. `run <type> all` 会循环 0..7 全部通道，每个通道单独输出上述字段；用于整板一致性比较。`analog_input_function_test: PASS` 表示所有目标的配置与读取操作完成（开路的 `convert=ERR_CONVERSION` 属预期，不会把测量读成功判为失败；但 `read_sample`/`enable_break` 等驱动访问失败会判 FAIL）。
 
 ## 典型测试顺序

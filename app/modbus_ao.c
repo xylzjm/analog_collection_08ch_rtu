@@ -782,10 +782,10 @@ static QState modbus_ao_serving(modbus_ao_t* const me, QEvt const* const e)
             break;
         }
         case CFG_APPLIED_SIG: {
-            uint8_t ch = Q_EVT_CAST(cfg_applied_evt_t)->ch;
+            cfg_applied_evt_t const* evt = Q_EVT_CAST(cfg_applied_evt_t);
 
-            if ( ch < BOARD_CHANNEL_COUNT ) {
-                me->config.applied[ch] = 1U;
+            if ( evt->ch < BOARD_CHANNEL_COUNT ) {
+                me->config.applied[evt->ch] = (evt->applied != 0U) ? 1U : 0U;
             }
             status = Q_HANDLED();
             break;

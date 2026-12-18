@@ -29,8 +29,10 @@
    旁路、测试要造假回调。现在 apply 结果就是 `CFG_APPLIED_SIG` 事件（AoChannel
    发布，AoModbus 订阅记账 `config.applied[]`），提交成功由 `publish_cfg()` 直接发布
    `CONFIG_SET_SIG`：AO 之间只经事件通信，被动代码不再回调活动对象。
-   `cfg_applied_evt_t` 不带 ok 字段——提交时先清 `config.applied[ch]` 再发布 CONFIG_SET，
-   失败的 apply 无从改变镜像状态，ok 可证冗余。
+   `cfg_applied_evt_t` 携带 `applied` 标志：apply 成功发布 `{applied=1}`，运行期断线
+   检测写失败降级 Unconfigured 发布 `{applied=0}` 清记账（否则 `applied[ch]` 仍为 1，
+   同值重写无法触发重试）；configure 失败不发布（提交时已清 `applied`，维持 0 即
+   可证无需失败回调）。
 3. **镜像即变化检查快照**："同值免写"需要最近一次成功固化的值作比较基准，而类型化
    镜像 `config.cfg[]` 本来就在固化成功后才更新——再存一份 snapshot 是第二个可漂移的源。
    变化检查就是 `memcmp(新值, me->config.cfg[ch])`（`config.cfg_ok[ch]` 标记有效性）；写事务纪律
@@ -64,7 +66,7 @@
 | 类别 | 要求 |
 | --- | --- |
 | 外部输入 | Modbus RTU 帧（9600 8N1，USART1 ISR）；TMP75 温度（软 I2C）；8 通道 SIG24131 采样（SPI1） |
-| 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s + 4 拍切换空窗（稳定规则：enable 后 2 个转换 + disable 后 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2）；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
+| 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s + 切换空窗（稳定规则：每相建立 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2；`enable`→`check` PENDING 循环→`disable` 三步非阻塞契约；TC/PT100 检测相统一固定 100 Hz，每相 settle=20 ms，PT100 检测相窗口恒约 40 ms（P/N 两相各 20 ms）、TC 检测相约 20 ms；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测到首个测量值 PT100 = 40 ms + 通道 settle、TC = 20 ms + 通道 settle（通道 100 Hz 时 60/40 ms，默认 10 Hz 时 240/220 ms））；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
 | 最坏突发 | 启动 ≤8×`CONFIG_SET_SIG`；写帧限单通道块（1 帧 1 条配置事件）；测量发布 8×100 Hz = 800 事件/s |
 | 最长 RTC | 通道采样步 ≤ 1 ms；冷端步 ≤ 3 ms；Modbus 读帧 ≤ 0.5 ms；写帧（含同步固化）≤ 30 ms |
 | RAM 预算 | 新增 ≈ 5.2~5.7 KB，目标总占用 ≤ 10/16 KB |
@@ -104,10 +106,18 @@
 | `TX_DONE_SIG`/`TX_TIMEOUT_SIG` | 无参 | TX ISR → `AoModbus` | 直接 FIFO | 静态 | 仅诊断计数 | ≤1 在途 |
 | `CONFIG_SET_SIG` | `{ch, cfg}`（`ch` **0 基**，与镜像/KV/寄存器块同基） | `AoModbus`（启动加载 / 写帧提交成功）→ 8×`AoChannel` | 发布—订阅 | 动态 池B | 仅提交成功后发布；接收者按 `ch` 过滤；命中→改配隔离（channel_ao.md §6） | 启动 ≤8；写帧 1 |
 | `APPLY_SIG` | 无 | `applyEvt` 自投（静态，8 通道共用） | 自投 FIFO | 静态 | 仅 Unconfigured 响应：`configure(pending)`→先检后测重入 | 每次改配 1 |
-| `CFG_APPLIED_SIG` | `{ch}` | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | apply 成功即发布，AoModbus 记 `config.applied[ch]=1`；失败不发布（状态 6 + 同值重写重试） | 每次改配成功 1 |
+| `CFG_APPLIED_SIG` | `{ch, applied}` | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | apply 成功发布 `applied=1`，AoModbus 记 `config.applied[ch]=1`；运行期断线检测写失败降级发布 `applied=0` 清记账；configure 失败不发布（状态 7 + 同值重写重试） | 每次改配成功 1 / 降级 1 |
 | `MEASURE_SIG` | `{ch, value, status}`（status 为 `ch_status_t`） | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | value = 滤波后工程值（channel_ao.md §5）；只保留最新，镜像覆盖写 | 8×100 Hz = 800/s |
 | `CJC_SIG` | `{temp_c, valid}` | `AoColdJunction` → 8×`AoChannel`、`AoModbus` | 发布—订阅 | 动态 池A | 心跳 1 Hz，通道缓存最近一条 | 1 Hz + 启动 1 |
 | `SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG` | 无参 | 各 AO 时间事件自投 | 自投 FIFO | 静态 `QTimeEvt` | 迟到事件经改配隔离落 Unconfigured（channel_ao.md §6） | 见各 AO 文档 |
+| `DETECT_ABORT_SIG` | 无参 | `AoChannel` Detecting entry 失败自投 | 自投 FIFO | 静态 | 仅 Detecting 响应→Unconfigured（运行期写失败降级，channel_ao.md §4） | 失败时 1 |
+
+断线检测的三步非阻塞契约（`analog_input.h`）：`enable_break_detection(&delay)`
+返回建立延迟 → 到期后反复调用 `check_wire_break(&wire, &wait)`：返回
+`ANALOG_INPUT_PENDING` 表示只推进了一相（等 `wait` 再调），返回 `ANALOG_INPUT_OK`
+时 `wire` 为最终结果且 `wait=0`（TC 一次 OK；PT100 P 相后返回 PENDING，N 相后
+OK）→ `disable_break_detection(&delay)` 写回测量并返回测量建立延迟。AoChannel 在
+Detecting 内以 `te_settle` 驱动该循环（channel_ao.md §4）。
 
 动态事件由生产者 `Q_NEW` 填完字段再移交，发布后不得再访问；无订阅者时框架回收。
 动态事件只三类（池A：MEASURE/CFG_APPLIED/CJC；池B：CONFIG_SET），池容量定义在
@@ -158,13 +168,16 @@ KV 键 `cfg/ch0`..`cfg/ch7`（值 = `ch_config_t` 本体）、`dev/addr`（值 =
 | 时间事件 | 所有者 | 一次性/周期 | arm 时点 | 迟到防护 |
 | --- | --- | --- | --- | --- |
 | `te_sample` | AoChannel[ch] | 周期（tick=ceil(1e6/mHz)） | Measuring entry | 信号仅 Measuring 处理 |
-| `te_settle` | AoChannel[ch] | one-shot | Detecting/Settling entry | 改配隔离（channel_ao.md §6） |
+| `te_settle` | AoChannel[ch] | one-shot | Detecting/Settling entry；Detecting 处理 `SETTLE_SIG` 且 `check_wire_break` 返回 `ANALOG_INPUT_PENDING` 时续 arm（`channel_ao.c` 约 505-508 行） | 改配隔离（channel_ao.md §6） |
 | `te_break` | AoChannel[ch] | 周期 3000 ms | Measuring entry（可检测型） | 同 `te_sample` |
 | `te_tick` | AoColdJunction | 周期 1000 ms | Starting entry | 无切换场景 |
 
 tick 分辨率 1 ms；0 延迟至少 arm 1 拍；非整毫秒周期向上取整（§5）。定时器迟到事件
 的结构性规避（改配经 Unconfigured 隔离 + `APPLY_SIG` 跨派发重入，零守卫）见
-`channel_ao.md` §6。
+`channel_ao.md` §6。Detecting 的 `SETTLE_SIG` 续 arm（`PENDING` 路径）不破坏
+零守卫定理：Working 改配先撤防三个定时器再投 `APPLY_SIG` 并转 Unconfigured，
+FIFO 全序保证迟到的 `SETTLE_SIG` 只能落 Unconfigured 被忽略，不会在 Detecting
+续 arm。
 
 ## 7. 并发与容量预算（总表）
 
@@ -188,7 +201,7 @@ QV 协作内核：任一 AO 的响应窗口 = 他人最长 RTC（AoModbus 写回
 | 池A（MEASURE/CFG_APPLIED/CJC） | 20 B | 16 | 一轮发布 8×MEASURE+1×CJC + 裕量 | 320 B |
 | 池B（CONFIG_SET） | 32 B | 16 | 启动 ≤8 实例 + 裕量 | 512 B |
 
-其余：静态事件 4 个（ROM）；AO 结构实测 2.0 KB（8×通道 204 B（含 24 B 滤波状态）
+其余：静态事件 5 个（ROM：`applyEvt`、`detectAbortEvt`、`frameEvt`、`txDoneEvt`、`txTimeoutEvt`）；AO 结构实测 2.0 KB（8×通道 204 B（含 24 B 滤波状态）
 + 冷端 76 B + Modbus 284 B；25 个 QTimeEvt 内嵌其中，不另计）；Modbus 缓冲 512 B；
 FDB 缓存 1.5~2 KB——加队列 496 B 与事件池 832 B，合计新增 ≈ 5.2~5.7 KB。CPU 预算
 **待实测**（-O1）：
@@ -247,5 +260,5 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
     `writetest` 覆盖上板写语义守护；手册 `app_test/README.md`）。
 - 上板验证要点（尚未在硬件收口）：写事务全路径（EX 00=已固化 / 03 整帧拒绝 /
   04+b1；`app_test` 的 `writetest` 提供上板回归）、掉电循环（旧值或新值）、断线码
-  （TC 2 / PT100 3、4）、冷端失效 ≤3 s（3 拍）内 b0、8×100 Hz 压测低水位、Modbus
+  （TC 2 / PT100 3、4、5）、冷端失效 ≤3 s（3 拍）内 b0、8×100 Hz 压测低水位、Modbus
   应答时序、`QActive_stop` 清理语义。

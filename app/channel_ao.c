@@ -18,6 +18,9 @@ Q_DEFINE_THIS_MODULE("channel_ao")
 /** @brief 改配重入事件；由全部八个实例共享。 */
 static QEvt const applyEvt = QEVT_INITIALIZER(APPLY_SIG);
 
+/** @brief 断线检测进入失败后的自投降级事件。 */
+static QEvt const detectAbortEvt = QEVT_INITIALIZER(DETECT_ABORT_SIG);
+
 /* 通道类型码必须与 analog_input_type_t 的编码一致。 */
 Q_ASSERT_STATIC((int)CH_TYPE_TC == (int)ANALOG_INPUT_TYPE_THERMOCOUPLE);
 Q_ASSERT_STATIC((int)CH_TYPE_PT100 == (int)ANALOG_INPUT_TYPE_PT100);
@@ -65,9 +68,9 @@ static bool detectable(const channel_ao_t* me)
  *
  * 断线状态参数使用 analog_input_wire_status_t 编码。
  *
- * @return 正常返回 0；热电偶断线一律返回 2；PT100 可分辨断线返回 3/4；
- *         PT100 不可分辨断线（前端契约违约）、不可检测的类型或未知断线码
- *         返回 6。
+ * @return 正常返回 0；热电偶断线一律返回 2；PT100 断激励线 P/N 返回
+ *         3/4，断回流线返回 5，泛型断激励线兜底返回 3；PT100 不可分辨
+ *         断线（前端契约违约）、不可检测的类型或未知断线码返回 7。
  */
 static uint16_t wire_status_code(uint8_t cfg_type,
                                  uint8_t wire_status)
@@ -82,11 +85,18 @@ static uint16_t wire_status_code(uint8_t cfg_type,
     }
 
     if ( cfg_type == (uint8_t)CH_TYPE_PT100 ) {
-        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_LEAD ) {
-            return (uint16_t)CH_STATUS_RTD_LEAD_BREAK;
+        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_LEAD_P ) {
+            return (uint16_t)CH_STATUS_RTD_LEAD_P_BREAK;
+        }
+        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_LEAD_N ) {
+            return (uint16_t)CH_STATUS_RTD_LEAD_N_BREAK;
         }
         if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_RETURN ) {
             return (uint16_t)CH_STATUS_RTD_RETURN_BREAK;
+        }
+        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_LEAD ) {
+            /* 泛型激励线断（未区分 P/N）按 P 相兜底。 */
+            return (uint16_t)CH_STATUS_RTD_LEAD_P_BREAK;
         }
     }
 
@@ -125,7 +135,8 @@ static char const* status_label(uint16_t status)
         case CH_STATUS_OK:               return "ok";
         case CH_STATUS_UNCONFIGURED:     return "unconfigured";
         case CH_STATUS_TC_BREAK:         return "tc_break";
-        case CH_STATUS_RTD_LEAD_BREAK:   return "rtd_lead_break";
+        case CH_STATUS_RTD_LEAD_P_BREAK: return "rtd_lead_p_break";
+        case CH_STATUS_RTD_LEAD_N_BREAK: return "rtd_lead_n_break";
         case CH_STATUS_RTD_RETURN_BREAK: return "rtd_return_break";
         case CH_STATUS_NO_CJC:           return "no_cjc";
         case CH_STATUS_HW_ERROR:         return "hw_error";
@@ -177,13 +188,16 @@ static void publish(channel_ao_t* me, float value, uint16_t status)
 }
 
 /**
- * @brief 为本通道发布一条 CFG_APPLIED_SIG 接受事件。
+ * @brief 为本通道发布一条 CFG_APPLIED_SIG 记账事件。
+ *
+ * @param applied 1=配置已接受；0=运行期写失败降级为未应用。
  */
-static void publish_applied(channel_ao_t* me)
+static void publish_applied(channel_ao_t* me, uint8_t applied)
 {
     cfg_applied_evt_t* evt = Q_NEW(cfg_applied_evt_t, CFG_APPLIED_SIG);
 
-    evt->ch = me->ch;
+    evt->ch      = me->ch;
+    evt->applied = applied;
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }
 
@@ -278,7 +292,7 @@ static bool apply_pending(channel_ao_t* me)
               (unsigned)me->cfg.rate_code, to_milli(old_cfg.linear_min),
               to_milli(me->cfg.linear_min), to_milli(old_cfg.linear_max),
               to_milli(me->cfg.linear_max));
-    publish_applied(me);
+    publish_applied(me, 1U);
     return true;
 }
 
@@ -390,7 +404,7 @@ static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const 
                 /* 成功后经 Working 重入测量路径。 */
                 status = Q_TRAN(&channel_ao_working);
             } else {
-                /* 失败：上报状态 6（在内部完成）并等待。 */
+                /* 失败：上报状态 7（在内部完成）并等待。 */
                 status = Q_HANDLED();
             }
             break;
@@ -454,9 +468,18 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
     switch ( e->sig ) {
         case Q_ENTRY_SIG: {
             uint32_t delay = 0U;
+            analog_input_status_t st;
 
-            /* 此处不发布：断线在检查完成时才揭示。 */
-            (void)analog_input_enable_break_detection(me->input, &delay);
+            /* 此处不发布断线结果：断线在检查完成时才揭示。 */
+            st = analog_input_enable_break_detection(me->input, &delay);
+            if ( st != ANALOG_INPUT_OK ) {
+                publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
+                publish_applied(me, 0U);
+                QACTIVE_POST(Q_ACTIVE_UPCAST(me), &detectAbortEvt,
+                             Q_ACTIVE_UPCAST(me));
+                status = Q_HANDLED();
+                break;
+            }
             QTimeEvt_armX(&me->te_settle, (delay != 0U) ? delay : 1U, 0U);
             status = Q_HANDLED();
             break;
@@ -466,12 +489,26 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
             status = Q_HANDLED();
             break;
         }
+        case DETECT_ABORT_SIG: {
+            /* 进入检测的写失败：降级 Unconfigured，等上位机重写。 */
+            status = Q_TRAN(&channel_ao_unconfigured);
+            break;
+        }
         case SETTLE_SIG: {
             analog_input_wire_status_t ws = (analog_input_wire_status_t)me->wire;
+            uint32_t wait                 = 0U;
             uint32_t delay                = 0U;
             analog_input_status_t st;
+            analog_input_status_t disable_st;
 
-            st = analog_input_check_wire_break(me->input, &ws);
+            st = analog_input_check_wire_break(me->input, &ws, &wait);
+            if ( st == ANALOG_INPUT_PENDING ) {
+                /* 检测分步推进（PT100 P/N 两相）：等 wait 后留在本态再查。 */
+                QTimeEvt_armX(&me->te_settle, (wait != 0U) ? wait : 1U, 0U);
+                status = Q_HANDLED();
+                break;
+            }
+
             if ( st == ANALOG_INPUT_OK ) {
                 uint16_t code;
 
@@ -483,11 +520,20 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
                 }
                 /* 完好：状态 0 随首个测量值一起上报。 */
             } else {
-                /* IO 失败：上报并在后续节拍重试。 */
+                /* 检查失败：上报；本轮放弃，恢复测量后下窗口再检。 */
                 publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
             }
 
-            (void)analog_input_disable_break_detection(me->input, &delay);
+            disable_st = analog_input_disable_break_detection(me->input, &delay);
+            if ( disable_st != ANALOG_INPUT_OK ) {
+                if ( st == ANALOG_INPUT_OK ) {
+                    publish(me, me->last_value,
+                            (uint16_t)CH_STATUS_HW_ERROR);
+                }
+                publish_applied(me, 0U);
+                status = Q_TRAN(&channel_ao_unconfigured);
+                break;
+            }
             me->settle_ms = delay;
             status        = Q_TRAN(&channel_ao_settling);
             break;

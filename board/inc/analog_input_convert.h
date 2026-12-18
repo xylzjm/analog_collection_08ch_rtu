@@ -242,33 +242,54 @@ static inline analog_input_wire_status_t analog_input_convert_thermocouple_wire(
 }
 
 /**
- * @brief 一次 PT100 激励线/回流线检查的接线判定。
+ * @brief PT100 单端检测相的饱和码值阈值（单位增益、内部 2.5 V 基准）。
  *
- * @param sample_code 有符号 24 位转换码值。
- * @return 依据参考电压比例返回 ANALOG_INPUT_WIRE_BROKEN_RETURN、
- *         ANALOG_INPUT_WIRE_BROKEN_LEAD 或 ANALOG_INPUT_WIRE_NORMAL。
+ * 码值 = 2.2 V / 2.5 V * 2^23 = 0x70A3D7（约 7381975）。
+ * 台架锚点（2026-12-18）：健康 400 Ω 时 P=0x61FBA2（1.9137 V）、
+ * N=0x53F42B（1.6397 V）；断 P 时 P 正饱和到 0x7FFFFF（2.5 V）、
+ * N 约 0.82 V（0x29FCCF）；断 N 对称；断回流线时两脚都为 0x7FFFFF。
+ * 阈值是精确 2.2 V（0x70A3D7），接近健康最坏 0x61FBA2 与正满量程
+ * 0x7FFFFF 两端点的中值（真中点 0x70FDD0≈2.2069 V）。
+ * 禁止使用 0x600000（1.875 V）：它低于健康最坏的 0x61FBA2，会误判。
  */
-static inline analog_input_wire_status_t analog_input_convert_rtd_wire(
-    int32_t sample_code)
+#define ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE 0x70A3D7L
+
+/**
+ * @brief 判断 PT100 单端检测相的原始码是否已正饱和。
+ *
+ * @param code 有符号 24 位转换码值。
+ * @return 非零表示饱和，零表示未饱和。
+ */
+static inline uint8_t analog_input_convert_rtd_wire_saturated(int32_t code)
 {
-    float gain;
-    float volts;
+    return (code >= ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE) ? 1U : 0U;
+}
 
-    /* 参考电阻在单位增益下测量，与电压输入相同。 */
-    gain  = (float)(1UL << SIG24131_GAIN_1);
-    volts = analog_input_convert_adc_volts(sample_code, gain);
+/**
+ * @brief 由 P/N 两相饱和二值判定 PT100 断线类型。
+ *
+ * 四态映射：都不饱和为 NORMAL；仅 P 饱和为 BROKEN_LEAD_P；仅 N 饱和为
+ * BROKEN_LEAD_N；都饱和为 BROKEN_RETURN（回流线断，含多线全断归并）。
+ *
+ * @param p_sat P 相饱和标志（非零为饱和）。
+ * @param n_sat N 相饱和标志（非零为饱和）。
+ * @return 判定出的接线状态。
+ */
+static inline analog_input_wire_status_t analog_input_convert_rtd_wire_classify(
+    uint8_t p_sat,
+    uint8_t n_sat)
+{
+    uint8_t p = (p_sat != 0U) ? 1U : 0U;
+    uint8_t n = (n_sat != 0U) ? 1U : 0U;
 
-    if ( volts
-         < ANALOG_INPUT_BOARD_RTD_REFERENCE_VOLTS
-               * ANALOG_INPUT_BOARD_RTD_BREAK_RETURN_RATIO ) {
-        return ANALOG_INPUT_WIRE_BROKEN_RETURN;
+    if ( p == 0U ) {
+        return (n == 0U) ? ANALOG_INPUT_WIRE_NORMAL
+                         : ANALOG_INPUT_WIRE_BROKEN_LEAD_N;
     }
-    if ( volts
-         < ANALOG_INPUT_BOARD_RTD_REFERENCE_VOLTS
-               * ANALOG_INPUT_BOARD_RTD_BREAK_RATIO ) {
-        return ANALOG_INPUT_WIRE_BROKEN_LEAD;
+    if ( n == 0U ) {
+        return ANALOG_INPUT_WIRE_BROKEN_LEAD_P;
     }
-    return ANALOG_INPUT_WIRE_NORMAL;
+    return ANALOG_INPUT_WIRE_BROKEN_RETURN;
 }
 
 /**

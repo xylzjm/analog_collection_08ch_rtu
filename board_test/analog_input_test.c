@@ -37,6 +37,7 @@ static char const* analog_status_name(analog_input_status_t status)
         case ANALOG_INPUT_ERR_UNSUPPORTED: return "ERR_UNSUPPORTED";
         case ANALOG_INPUT_ERR_IO:          return "ERR_IO";
         case ANALOG_INPUT_ERR_CONVERSION:  return "ERR_CONVERSION";
+        case ANALOG_INPUT_PENDING:         return "PENDING";
     }
     return "ERR_UNKNOWN";
 }
@@ -48,6 +49,8 @@ static char const* wire_status_name(analog_input_wire_status_t status)
         case ANALOG_INPUT_WIRE_BROKEN:        return "BROKEN";
         case ANALOG_INPUT_WIRE_BROKEN_LEAD:   return "BROKEN_LEAD";
         case ANALOG_INPUT_WIRE_BROKEN_RETURN: return "BROKEN_RETURN";
+        case ANALOG_INPUT_WIRE_BROKEN_LEAD_P: return "BROKEN_LEAD_P";
+        case ANALOG_INPUT_WIRE_BROKEN_LEAD_N: return "BROKEN_LEAD_N";
     }
     return "UNKNOWN";
 }
@@ -213,6 +216,7 @@ static uint8_t report_break_compare(uint8_t channel, analog_input_type_t type)
     analog_input_status_t status;
     int32_t code;
     uint32_t delay_ms;
+    uint32_t wait_ms;
     uint8_t ok;
 
     if ( (type != ANALOG_INPUT_TYPE_THERMOCOUPLE)
@@ -236,16 +240,24 @@ static uint8_t report_break_compare(uint8_t channel, analog_input_type_t type)
         return 0U;
     }
     wk_delay_ms(delay_ms);
-    status = analog_input_read_sample(object, &code);
-    if ( status != ANALOG_INPUT_OK ) {
-        (void)SEGGER_RTT_printf(0U, "ch%u break: read_sample %s\r\n",
-                                (unsigned)channel,
-                                analog_status_name(status));
-        ok = 0U;
-    } else {
+    for ( ;; ) {
+        status = analog_input_read_sample(object, &code);
+        if ( status != ANALOG_INPUT_OK ) {
+            (void)SEGGER_RTT_printf(0U, "ch%u break: read_sample %s\r\n",
+                                    (unsigned)channel,
+                                    analog_status_name(status));
+            ok = 0U;
+            break;
+        }
         (void)SEGGER_RTT_printf(0U, "ch%u break: raw ", (unsigned)channel);
         bt_code_print(code);
-        status = analog_input_check_wire_break(object, &wire);
+        status = analog_input_check_wire_break(object, &wire, &wait_ms);
+        if ( status == ANALOG_INPUT_PENDING ) {
+            (void)SEGGER_RTT_printf(0U, " pending wait=%u ms\r\n",
+                                    (unsigned)wait_ms);
+            wk_delay_ms(wait_ms);
+            continue;
+        }
         if ( status == ANALOG_INPUT_OK ) {
             (void)SEGGER_RTT_printf(0U, " wire=%s\r\n",
                                     wire_status_name(wire));
@@ -254,6 +266,7 @@ static uint8_t report_break_compare(uint8_t channel, analog_input_type_t type)
                                     analog_status_name(status));
             ok = 0U;
         }
+        break;
     }
     status = analog_input_disable_break_detection(object, &delay_ms);
     if ( status != ANALOG_INPUT_OK ) {

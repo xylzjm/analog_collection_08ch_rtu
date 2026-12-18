@@ -29,6 +29,7 @@ static char const* signal_name(enum_t sig)
         case FRAME_SIG:        return "FRAME_SIG";
         case TX_DONE_SIG:      return "TX_DONE_SIG";
         case TX_TIMEOUT_SIG:   return "TX_TIMEOUT_SIG";
+        case DETECT_ABORT_SIG: return "DETECT_ABORT_SIG";
         default:               return NULL;
     }
 }

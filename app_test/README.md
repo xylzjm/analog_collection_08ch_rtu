@@ -28,7 +28,7 @@ channel_ao_test              进入 channel_ao_test（零通道启动）
 - 进入任意 `*_test` 上下文后：`help` 打印该上下文子命令，`exit` 或 `back` 停止全部被测 AO 并返回主菜单。
 - 未知命令输出 `unknown command: ... (type help)`，参数错误输出 `bad arguments (type help)`。
 - 行缓冲 128 字节，只接受以 CR/LF 结尾的完整行；超长行整体丢弃并报错。RTT 下行由 `AoTestMenu` 的 10 ms 时间事件轮询（不自建调度循环）。
-- 事件注入按 `app.h` 事件契约构造负载：`CONFIG_SET_SIG`/`MEASURE_SIG`/`CJC_SIG`/`CFG_APPLIED_SIG` 从与生产相同的事件池分配并发布，`FRAME_SIG`/`TX_DONE_SIG`/`TX_TIMEOUT_SIG`/`SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG` 使用静态事件。
+- 事件注入按 `app.h` 事件契约构造负载：`CONFIG_SET_SIG`/`MEASURE_SIG`/`CJC_SIG`/`CFG_APPLIED_SIG` 从与生产相同的事件池分配并发布，`FRAME_SIG`/`TX_DONE_SIG`/`TX_TIMEOUT_SIG`/`SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG`/`DETECT_ABORT_SIG` 使用静态事件（其中 `DETECT_ABORT_SIG` 为生产 AO 自投、无手动注入命令）。
 
 ## 上下文清理与隔离
 
@@ -109,7 +109,7 @@ exit channel_ao_test
 | `frame` / `txdone` / `txtimeout` | 向 AoModbus 投递静态事件 `FRAME_SIG` / `TX_DONE_SIG` / `TX_TIMEOUT_SIG` |
 | `measure <ch> <value> <status>` | 发布 `MEASURE_SIG`（池 A，字段与 AoChannel 发出的完全一致） |
 | `cjc <temp_c> <valid>` | 发布 `CJC_SIG` |
-| `applied <ch>` | 发布 `CFG_APPLIED_SIG` |
+| `applied <ch> <0\|1>` | 发布 `CFG_APPLIED_SIG`（`0`=运行期降级清记账，`1`=配置已接受） |
 | `dump <ch>` | 通过从站核心的保持寄存器回调读回并解码该通道配置块 |
 | `status` | 打印 `db_ok`、`commit_failed`、从站地址与输入寄存器 68 的设备故障字 |
 | `writetest` | 执行配置写→读回用例并恢复测试前配置 |

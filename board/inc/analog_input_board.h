@@ -92,20 +92,13 @@ extern "C" {
 /** @brief 热电偶开路幅值阈值。 */
 #define ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD 0x600000L
 
-/** @brief PT100 参考电阻完好时的电压。 */
-#define ANALOG_INPUT_BOARD_RTD_REFERENCE_VOLTS 1.65f
-
-/** @brief 低于该比例时，PT100 激励线判为断开。 */
-#define ANALOG_INPUT_BOARD_RTD_BREAK_RATIO 0.75f
-
-/** @brief 低于该比例时，PT100 回流线判为断开。 */
-#define ANALOG_INPUT_BOARD_RTD_BREAK_RETURN_RATIO 0.25f
-
 /** @brief 绑定到一个 SIG24131 通道的模拟输入对象。 */
 typedef struct {
-    analog_input_t base; /**< 接口基对象；必须位于首位。 */
-    sig24131_t* device;  /**< 借用的 SIG24131 驱动实例。 */
-    uint8_t channel;     /**< 从 0 开始的板级通道号。 */
+    analog_input_t base;      /**< 接口基对象；必须位于首位。 */
+    sig24131_t* device;       /**< 借用的 SIG24131 驱动实例。 */
+    uint8_t channel;          /**< 从 0 开始的板级通道号。 */
+    uint8_t wire_phase;       /**< 私有断线检测阶段（枚举只在 .c 定义）。 */
+    uint8_t wire_p_saturated; /**< P 相已测得的饱和标志。 */
 } analog_input_board_t;
 
 /**

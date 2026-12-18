@@ -112,11 +112,12 @@ typedef enum {
     CH_STATUS_OK               = 0, /**< 有效测量。 */
     CH_STATUS_UNCONFIGURED     = 1, /**< 无生效配置。 */
     CH_STATUS_TC_BREAK         = 2, /**< 热电偶回路开路。 */
-    CH_STATUS_RTD_LEAD_BREAK   = 3, /**< PT100 激励线开路。 */
-    CH_STATUS_RTD_RETURN_BREAK = 4, /**< PT100 回流线开路。 */
-    CH_STATUS_NO_CJC           = 5, /**< 冷端无效（TC）。 */
-    CH_STATUS_HW_ERROR         = 6, /**< 硬件或 IO 错误。 */
-    CH_STATUS_OUT_OF_RANGE     = 7  /**< 转换超量程。 */
+    CH_STATUS_RTD_LEAD_P_BREAK = 3, /**< PT100 激励线 P（AIN_P）开路。 */
+    CH_STATUS_RTD_LEAD_N_BREAK = 4, /**< PT100 激励线 N（AIN_N）开路。 */
+    CH_STATUS_RTD_RETURN_BREAK = 5, /**< PT100 回流线开路。 */
+    CH_STATUS_NO_CJC           = 6, /**< 冷端无效（TC）。 */
+    CH_STATUS_HW_ERROR         = 7, /**< 硬件或 IO 错误。 */
+    CH_STATUS_OUT_OF_RANGE     = 8  /**< 转换超量程。 */
 } ch_status_t;
 
 /*----------------------------------------------------------------------------*/
@@ -127,7 +128,7 @@ typedef enum {
 typedef enum {
     CONFIG_SET_SIG = Q_USER_SIG, /**< {ch, cfg}：生效配置。 */
     APPLY_SIG,                   /**< 改配重入（静态）。 */
-    CFG_APPLIED_SIG,             /**< {ch}：通道已接受其配置。 */
+    CFG_APPLIED_SIG,             /**< {ch, applied}：通道配置接受/降级。 */
     MEASURE_SIG,                 /**< {ch, value, status}：一次采样。 */
     CJC_SIG,                     /**< {temp_c, valid}：冷端心跳。 */
     SAMPLE_SIG,                  /**< 采样节拍（时间事件）。 */
@@ -137,6 +138,7 @@ typedef enum {
     FRAME_SIG,                   /**< 捕获到 Modbus 帧（静态）。 */
     TX_DONE_SIG,                 /**< Modbus 应答已发送（静态）。 */
     TX_TIMEOUT_SIG,              /**< Modbus TX 看门狗触发（静态）。 */
+    DETECT_ABORT_SIG,            /**< 断线检测进入失败自投（静态）。 */
     MAX_SIG                      /**< 信号总数（psInit 上界）。 */
 } app_signal_t;
 
@@ -157,8 +159,9 @@ typedef struct {
 
 /** @brief CFG_APPLIED_SIG 载荷（池 A）。 */
 typedef struct {
-    QEvt super; /**< 事件头。 */
-    uint8_t ch; /**< 通道索引，0 基。 */
+    QEvt super;      /**< 事件头。 */
+    uint8_t ch;      /**< 通道索引，0 基。 */
+    uint8_t applied; /**< 1=配置已接受，0=运行期降级为未应用。 */
 } cfg_applied_evt_t;
 
 /** @brief CJC_SIG 载荷（池 A）。 */

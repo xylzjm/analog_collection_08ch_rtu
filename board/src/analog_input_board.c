@@ -5,6 +5,14 @@
 #include "at32f421_wk_config.h"
 #include "wk_system.h"
 
+/** @brief PT100 断线检测内部阶段（枚举仅在本 .c 可见）。 */
+typedef enum {
+    WIRE_IDLE = 0, /**< 未处于 PT100 两相检测序列。 */
+    WIRE_P,        /**< P 相对地相待测。 */
+    WIRE_N,        /**< N 相对地相待测。 */
+    WIRE_DONE      /**< 本轮两相检测完成。 */
+} wire_phase_t;
+
 static analog_input_status_t map_status(sig24131_status_t status)
 {
     switch ( status ) {
@@ -137,13 +145,14 @@ static void fill_break_config(sig24131_config_t* adc,
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
-            adc->reference = SIG24131_REF_INTERNAL_2V5;
-            /* REF_EN 必须保持关闭：否则它会驱动 REFP 而不是测量 REFP。 */
+            /* 新方案：P 相对地单端采（内部 2.5 V 基准、gain=1、BUF=0）。
+             * REF_EN 保持关闭表示不驱动 REFP 节点（台架实测验证可用，
+             * 以台架为准）；IDAC 与 fast_startup 继承 fill_config。 */
+            adc->reference                 = SIG24131_REF_INTERNAL_2V5;
             adc->internal_reference_enable = 0U;
             adc->gain                      = SIG24131_GAIN_1;
-            adc->input_buffer_enable       = 1U;
-            adc->mux_p                     = SIG24131_MUX_REF;
-            adc->mux_n                     = SIG24131_MUX_REF;
+            adc->mux_p                     = SIG24131_MUX_AIN5;
+            adc->mux_n                     = SIG24131_MUX_AVSS;
             break;
 
         case ANALOG_INPUT_TYPE_4_20MA:
@@ -178,6 +187,16 @@ static uint8_t has_break_detection(analog_input_type_t type)
             || type == ANALOG_INPUT_TYPE_PT100)
                ? 1U
                : 0U;
+}
+
+/**
+ * @brief 断线检测相的统一数据率：固定 100 Hz（TC 与 PT100 检测相都适用）。
+ *
+ * 恢复测量仍按通道原速率；检测相读数稳定性与 2 转换建立待上板复核。
+ */
+static uint32_t detection_rate_millihz(void)
+{
+    return ANALOG_INPUT_BOARD_RATE_100_HZ;
 }
 
 static analog_input_status_t configure(analog_input_t* self,
@@ -216,6 +235,7 @@ static analog_input_status_t configure(analog_input_t* self,
     if ( status != ANALOG_INPUT_OK ) {
         /* 器件可能只持有部分配置；丢弃已缓存的配置。 */
         mark_unconfigured(self);
+        instance->wire_phase = WIRE_IDLE;
         return status;
     }
 
@@ -223,6 +243,8 @@ static analog_input_status_t configure(analog_input_t* self,
 
     self->config                     = *config;
     self->config.sample_rate_millihz = rate_millihz;
+    instance->wire_phase             = WIRE_IDLE;
+    instance->wire_p_saturated       = 0U;
     return ANALOG_INPUT_OK;
 }
 
@@ -270,6 +292,7 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
     sig24131_config_t adc;
     sig24131_data_rate_t data_rate;
     analog_input_status_t status;
+    uint32_t detection_rate;
 
     instance = (analog_input_board_t*)self;
     if ( is_configured(instance) == 0U ) {
@@ -279,8 +302,8 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
         return ANALOG_INPUT_ERR_UNSUPPORTED;
     }
 
-    if ( sig24131_data_rate_from_millihz(self->config.sample_rate_millihz,
-                                         &data_rate)
+    detection_rate = detection_rate_millihz();
+    if ( sig24131_data_rate_from_millihz(detection_rate, &data_rate)
          != SIG24131_OK ) {
         return ANALOG_INPUT_ERR_STATE;
     }
@@ -290,13 +313,19 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
 
     status = map_status(sig24131_write_config(instance->device, &adc));
     if ( status != ANALOG_INPUT_OK ) {
-
         mark_unconfigured(self);
+        instance->wire_phase = WIRE_IDLE;
         return status;
     }
 
+    if ( self->config.type == ANALOG_INPUT_TYPE_PT100 ) {
+        instance->wire_phase       = WIRE_P;
+        instance->wire_p_saturated = 0U;
+    } else {
+        instance->wire_phase = WIRE_IDLE;
+    }
     *first_check_delay_ms = analog_input_convert_settle_delay_ms(
-        self->config.sample_rate_millihz);
+        detection_rate);
     return ANALOG_INPUT_OK;
 }
 
@@ -310,49 +339,110 @@ static analog_input_status_t disable_break_detection(analog_input_t* self,
 
     instance = (analog_input_board_t*)self;
     if ( is_configured(instance) == 0U ) {
+        instance->wire_phase = WIRE_IDLE;
         return ANALOG_INPUT_ERR_STATE;
     }
     if ( sig24131_data_rate_from_millihz(self->config.sample_rate_millihz,
                                          &data_rate)
          != SIG24131_OK ) {
+        instance->wire_phase = WIRE_IDLE;
         return ANALOG_INPUT_ERR_STATE;
     }
 
+    /* 幂等：任何 phase 都写回测量配置并复位到 IDLE。 */
     fill_config(&adc, self->config.type);
     adc.data_rate = data_rate;
 
     status = map_status(sig24131_write_config(instance->device, &adc));
     if ( status != ANALOG_INPUT_OK ) {
         mark_unconfigured(self);
+        instance->wire_phase = WIRE_IDLE;
         return status;
     }
 
+    instance->wire_phase       = WIRE_IDLE;
+    instance->wire_p_saturated = 0U;
     *first_conversion_delay_ms = analog_input_convert_settle_delay_ms(
         self->config.sample_rate_millihz);
     return ANALOG_INPUT_OK;
 }
 
 static analog_input_status_t check_wire_break(analog_input_t* self,
-                                              analog_input_wire_status_t* wire_status)
+                                              analog_input_wire_status_t* wire_status,
+                                              uint32_t* wait_ms)
 {
-    int32_t sample_code;
+    analog_input_board_t* instance;
+    sig24131_config_t adc;
+    sig24131_data_rate_t data_rate;
     analog_input_status_t status;
+    int32_t sample_code;
+    uint32_t detection_rate;
+    uint8_t sat;
+
+    instance = (analog_input_board_t*)self;
+    *wait_ms = 0U;
 
     if ( has_break_detection(self->config.type) == 0U ) {
         return ANALOG_INPUT_ERR_UNSUPPORTED;
     }
 
-    status = read_sample(self, &sample_code);
-    if ( status != ANALOG_INPUT_OK ) {
-        return status;
+    if ( self->config.type == ANALOG_INPUT_TYPE_PT100 ) {
+        if ( instance->wire_phase == WIRE_P ) {
+            status = read_sample(self, &sample_code);
+            if ( status != ANALOG_INPUT_OK ) {
+                /* 读失败不改配置，交由 disable 写回测量配置。 */
+                instance->wire_phase = WIRE_IDLE;
+                return status;
+            }
+            instance->wire_p_saturated =
+                analog_input_convert_rtd_wire_saturated(sample_code);
+
+            detection_rate = detection_rate_millihz();
+            if ( sig24131_data_rate_from_millihz(detection_rate, &data_rate)
+                 != SIG24131_OK ) {
+                instance->wire_phase = WIRE_IDLE;
+                return ANALOG_INPUT_ERR_STATE;
+            }
+            /* N 相对地相：与 P 相同构，仅 mux_p 换成 AIN4。 */
+            fill_break_config(&adc, ANALOG_INPUT_TYPE_PT100);
+            adc.mux_p     = SIG24131_MUX_AIN4;
+            adc.data_rate = data_rate;
+            status        = map_status(
+                sig24131_write_config(instance->device, &adc));
+            if ( status != ANALOG_INPUT_OK ) {
+                mark_unconfigured(self);
+                instance->wire_phase = WIRE_IDLE;
+                return status;
+            }
+            instance->wire_phase = WIRE_N;
+            *wait_ms             = analog_input_convert_settle_delay_ms(
+                detection_rate);
+            return ANALOG_INPUT_PENDING;
+        }
+
+        if ( instance->wire_phase == WIRE_N ) {
+            status = read_sample(self, &sample_code);
+            if ( status != ANALOG_INPUT_OK ) {
+                instance->wire_phase = WIRE_IDLE;
+                return status;
+            }
+            sat          = analog_input_convert_rtd_wire_saturated(sample_code);
+            *wire_status = analog_input_convert_rtd_wire_classify(
+                instance->wire_p_saturated, sat);
+            instance->wire_phase = WIRE_DONE;
+            return ANALOG_INPUT_OK;
+        }
+
+        return ANALOG_INPUT_ERR_STATE;
     }
 
-    /* 同一数据寄存器；阈值取决于当前生效的检测模式。 */
-    if ( self->config.type == ANALOG_INPUT_TYPE_PT100 ) {
-        *wire_status = analog_input_convert_rtd_wire(sample_code);
-    } else {
-        *wire_status = analog_input_convert_thermocouple_wire(sample_code);
+    /* TC：原逻辑单次读取即得最终结果。 */
+    status = read_sample(self, &sample_code);
+    if ( status != ANALOG_INPUT_OK ) {
+        instance->wire_phase = WIRE_IDLE;
+        return status;
     }
+    *wire_status = analog_input_convert_thermocouple_wire(sample_code);
     return ANALOG_INPUT_OK;
 }
 
@@ -380,8 +470,10 @@ analog_input_status_t analog_input_board_ctor(uint8_t channel)
     if ( status != ANALOG_INPUT_OK ) {
         return status;
     }
-    instance->device  = sig24131_board_get_device(channel);
-    instance->channel = channel;
+    instance->device           = sig24131_board_get_device(channel);
+    instance->channel          = channel;
+    instance->wire_phase       = WIRE_IDLE;
+    instance->wire_p_saturated = 0U;
     return ANALOG_INPUT_OK;
 }
 

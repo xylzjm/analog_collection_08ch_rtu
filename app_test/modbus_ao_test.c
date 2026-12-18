@@ -235,6 +235,7 @@ static void event_exec(char* tok[], uint8_t argc)
     uint32_t value;
     float temp;
     uint32_t valid;
+    uint32_t applied;
 
     if ( (app_test_str_eq(tok[0], "frame") != 0U)
          || (app_test_str_eq(tok[0], "txdone") != 0U)
@@ -287,13 +288,16 @@ static void event_exec(char* tok[], uint8_t argc)
     if ( app_test_str_eq(tok[0], "applied") != 0U ) {
         cfg_applied_evt_t* evt;
 
-        if ( (argc != 2U) || (app_test_u32_parse(tok[1], &ch) == 0U)
-             || (ch >= BOARD_CHANNEL_COUNT) ) {
+        if ( (argc != 3U) || (app_test_u32_parse(tok[1], &ch) == 0U)
+             || (ch >= BOARD_CHANNEL_COUNT)
+             || (app_test_u32_parse(tok[2], &applied) == 0U)
+             || (applied > 1U) ) {
             app_test_error_print();
             return;
         }
-        evt     = Q_NEW(cfg_applied_evt_t, CFG_APPLIED_SIG);
-        evt->ch = (uint8_t)ch;
+        evt          = Q_NEW(cfg_applied_evt_t, CFG_APPLIED_SIG);
+        evt->ch      = (uint8_t)ch;
+        evt->applied = (uint8_t)applied;
         QACTIVE_PUBLISH(&evt->super, (void*)0);
         return;
     }
@@ -339,8 +343,8 @@ void modbus_ao_test_help(void)
         0U, "  measure <ch> <val> <status>  publish MEASURE_SIG\r\n");
     (void)SEGGER_RTT_printf(
         0U, "  cjc <temp_c> <valid>  publish CJC_SIG\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  applied <ch>          publish CFG_APPLIED_SIG\r\n");
+    (void)SEGGER_RTT_printf(
+        0U, "  applied <ch> <0|1>    publish CFG_APPLIED_SIG\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  dump <ch>             read/print channel config\r\n");
     (void)SEGGER_RTT_printf(0U,

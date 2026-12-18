@@ -31,7 +31,9 @@
    应答照常完成），失败回 04 且地址不变；`callbacks.address` 返回镜像。
 4. **镜像不变量**：保持寄存器镜像 = 当前**已固化**配置（仅固化成功后更新）；同时它
    就是变化检查快照（总体设计 §1 理由 3），不再另存 snapshot。`config.applied[]` 记录通道
-   是否已接受；输入寄存器镜像 = 各事件最近状态；故障锁存随镜像维护（§5）。
+   是否已接受：apply 成功置 1；运行期断线检测写失败降级时通道发布
+   `CFG_APPLIED_SIG{applied=0}` 清回 0，使上位机同值重写触发重试；输入寄存器镜像 =
+   各事件最近状态；故障锁存随镜像维护（§5）。
 5. **同步可读**：寄存器回调在 `modbus_slave_advance()`（本 AO RTC）内同步执行，
    事件之外无共享数据旁路。帧事件用静态事件（核心 CAPTURED 期丢弃字节，至多一条
    在途）。
@@ -50,7 +52,7 @@
 | `TX_DONE_SIG`/`TX_TIMEOUT_SIG` | 无 | TX ISR | 诊断计数，核心已自行恢复 |
 | `MEASURE_SIG` | `{ch,value,status}` | 发布（AoChannel） | `telemetry.value/status[ch]` 覆盖写 |
 | `CJC_SIG` | `{temp_c,valid}` | 发布（AoColdJunction） | `telemetry.cjc_temp/cjc_valid` 覆盖写 + b0 判定；兼诊断节拍 |
-| `CFG_APPLIED_SIG` | `{ch}` | 发布（AoChannel） | `config.applied[ch]=1`（接受路径记账） |
+| `CFG_APPLIED_SIG` | `{ch, applied}` | 发布（AoChannel） | `config.applied[ch] = applied ? 1 : 0`：apply 成功记 1；运行期写失败降级记 0（清记账，供同值重写重试） |
 | `CONFIG_SET_SIG` | `{ch,cfg}` | **输出**：本 AO（启动加载 / 写帧提交成功）→ 8×`AoChannel` | 每通道一条；仅提交成功后发布 |
 
 ## 4. 寄存器映射（0 基线地址）
@@ -90,7 +92,7 @@ KV `cfg/chN` 同基）基址 = `n*16`；
 
 通道块 8 寄存器，通道 n（**0 基**）基址 = `n*8`：+0..+1 工程量测量值（**滤波后工程值**：
 码值经软件滤波后校准换算 `raw×gain+offset`，float32，滤波见 `channel_ao.md` §5）；
-+2 通道状态 u16（0..7 码表见 `channel_ao.md` §3）；+3..+7 保留读 0。通道故障不占用
++2 通道状态 u16（0..8 码表见 `channel_ao.md` §3）；+3..+7 保留读 0。通道故障不占用
 设备故障位域：状态寄存器是通道健康度唯一上报点。
 
 系统块基址 64：+0..+1 冷端温度 float32；+2..+3 保留；+4 **设备故障位域** u16（§5）；
@@ -145,7 +147,10 @@ AoModbus (top, 初始 → Serving)
 清零，绝不顶替）→ 为 `config.cfg_ok` 通道逐个发布 `CONFIG_SET_SIG` → `Q_TRAN(Serving)`
 （entry `modbus_slave_start()`，失败=断言）。地址在开接收前已知，不存在地址竞态。
 Serving：`FRAME_SIG`→`advance()`；`TX_*`→计数；`MEASURE/CJC`→镜像覆盖写（CJC 兼
-诊断节拍，每 60 个心跳上报各 AO 队列低水位）；`CFG_APPLIED_SIG`→`config.applied[ch]=1`。
+诊断节拍，每 60 个心跳上报各 AO 队列低水位）；`CFG_APPLIED_SIG`→按 `applied` 字段
+记 `config.applied[ch]=1/0`（通道运行期写失败降级时 `applied=0` 清回，不改变已固化
+镜像；上位机同值重写命中"无变化且 applied=0"分支重新发布 `CONFIG_SET_SIG` 重试，
+configure 失败路径仍不发布、applied 维持 0）。
 
 ### 保持寄存器写事务（FC06/FC16 同路径，原子性全部所在）
 
@@ -163,7 +168,7 @@ DEV：  addr_valid（1..247）；非法 → EX 03
 ```
 
 **EX 00 = 已固化**（不承诺通道已接受——apply 结果经 `CFG_APPLIED_SIG` 记账，失败
-用状态 6 表达，同值重写即重试）；**EX 04 = 本次写入未固化**。应答以读回为准，不依赖
+用状态 7 表达，同值重写即重试）；**EX 04 = 本次写入未固化**。应答以读回为准，不依赖
 存储库返回码——"EX 04 但已固化"的分歧角被读回校验收口，残余仅为写与读回双重误判
 （报废级故障域）。设备寄存器写不触发 CONFIG_SET（地址变更不通知通道）。
 发布在回调内完成（`publish_cfg()`，启动加载与写事务共用）。
@@ -211,6 +216,7 @@ DEV：  addr_valid（1..247）；非法 → EX 03
 | 非法配置写 | 合法异常（主站错误） | EX 03 整帧拒绝 |
 | 地址越界/空档/跨块 | 合法异常 | EX 02 |
 | 固化失败 | 合法异常（不可恢复） | EX 04 整笔拒绝 + b1 锁存；无兜底；重写寄存器重试 |
+| 通道运行期断线检测写失败降级 | 合法异常 | 通道状态 7 + `CFG_APPLIED_SIG{applied=0}` 清 `applied[ch]`；镜像与固化不动；上位机同值重写即重试 |
 | `modbus_slave_start()` 失败 | Bug | `Q_ERROR()`（断言） |
 | TX 看门狗超时 | 合法异常 | 核心 resync + `TX_TIMEOUT_SIG`，诊断计数 |
 

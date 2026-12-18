@@ -3,7 +3,7 @@
  * @brief 板级纯转换合成路径的宿主测试。
  *
  * 每个期望值都由电气常数（2.5 V 基准、有符号 24 位码、5:1 衰减、200 ohm 分流、
- * 1.65 kohm 比例基准）和公布的 NIST 值手工推导而来，因此合成公式中的接线错误
+ * 1650 ohm 比例基准）和公布的 NIST 值手工推导而来，因此合成公式中的接线错误
  * ——这类缺陷在目标板上看起来像校准问题——会在这里失败。
  */
 
@@ -120,7 +120,7 @@ static void test_pt100_input(void)
 {
     float value;
 
-    /* 半量程：R = 0.5 * (2 * 1.65 kOhm / gain 8) = 206.25 ohm。 */
+    /* 半量程：R = 0.5 * (2 * 1650 ohm / gain 8) = 206.25 ohm。 */
     CHECK(analog_input_convert_pt100(4194304, &value) == ANALOG_INPUT_OK);
     CHECK(fabsf(value - (float)cvd_temperature(206.25)) <= 0.05f);
 
@@ -241,17 +241,34 @@ static void test_wire_verdicts(void)
           == ANALOG_INPUT_WIRE_NORMAL);
 
     /*
-     * 单位增益下的 PT100 基准比值：回线开路低于 1.65 V 基准的 0.25，
-     * 引线开路低于 0.75。
-     * 1,000,000 -> 0.298 V（回线），2,000,000 -> 0.596 V（引线），
-     * 4,200,000 -> 1.252 V（正常）。
+     * PT100 单端共模指纹：阈值 0x70A3D7（2.2 V）位于健康最坏
+     * 0x61FBA2（1.914 V）与正满量程 0x7FFFFF（2.5 V）之间。
+     * 台架锚点：健康 P=0x61FBA2 / N=0x53F42B；断 P 时 P=0x7FFFFF、
+     * N=0x29FCCF；断回流线时两脚均饱和。
      */
-    CHECK(analog_input_convert_rtd_wire(1000000)
-          == ANALOG_INPUT_WIRE_BROKEN_RETURN);
-    CHECK(analog_input_convert_rtd_wire(2000000)
-          == ANALOG_INPUT_WIRE_BROKEN_LEAD);
-    CHECK(analog_input_convert_rtd_wire(4200000)
+    CHECK(ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE == 0x70A3D7L);
+    CHECK(analog_input_convert_rtd_wire_saturated(0x61FBA2) == 0U);
+    CHECK(analog_input_convert_rtd_wire_saturated(0x53F42B) == 0U);
+    CHECK(analog_input_convert_rtd_wire_saturated(0x29FCCF) == 0U);
+    CHECK(analog_input_convert_rtd_wire_saturated(0x70A3D6) == 0U);
+    CHECK(analog_input_convert_rtd_wire_saturated(0x70A3D7) == 1U);
+    CHECK(analog_input_convert_rtd_wire_saturated(0x7FFFFF) == 1U);
+    CHECK(analog_input_convert_rtd_wire_saturated(-0x61FBA2) == 0U);
+
+    /* 四态映射：都不饱和 NORMAL；仅 P 饱和 BROKEN_LEAD_P；仅 N 饱和
+     * BROKEN_LEAD_N；都饱和 BROKEN_RETURN（断回流/多线全断归并）。 */
+    CHECK(analog_input_convert_rtd_wire_classify(0U, 0U)
           == ANALOG_INPUT_WIRE_NORMAL);
+    CHECK(analog_input_convert_rtd_wire_classify(1U, 0U)
+          == ANALOG_INPUT_WIRE_BROKEN_LEAD_P);
+    CHECK(analog_input_convert_rtd_wire_classify(0U, 1U)
+          == ANALOG_INPUT_WIRE_BROKEN_LEAD_N);
+    CHECK(analog_input_convert_rtd_wire_classify(1U, 1U)
+          == ANALOG_INPUT_WIRE_BROKEN_RETURN);
+    CHECK(analog_input_convert_rtd_wire_classify(0xFFU, 0x01U)
+          == ANALOG_INPUT_WIRE_BROKEN_RETURN);
+    CHECK(analog_input_convert_rtd_wire_classify(0x02U, 0U)
+          == ANALOG_INPUT_WIRE_BROKEN_LEAD_P);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -260,7 +277,8 @@ static void test_wire_verdicts(void)
 
 static void test_settle_delay(void)
 {
-    /* 两次转换、向上取整：10 Hz -> 200 ms，2.5 Hz -> 800 ms。 */
+    /* 两次转换、向上取整：100 Hz -> 20 ms，10 Hz -> 200 ms，2.5 Hz -> 800 ms。 */
+    CHECK(analog_input_convert_settle_delay_ms(100000U) == 20U);
     CHECK(analog_input_convert_settle_delay_ms(10000U) == 200U);
     CHECK(analog_input_convert_settle_delay_ms(2500U) == 800U);
     CHECK(analog_input_convert_settle_delay_ms(1U) == 2000000U);
