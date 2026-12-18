@@ -233,20 +233,25 @@ static void test_sample_dispatch(void)
 static void test_wire_verdicts(void)
 {
     /*
-     * 热电偶：检测相 gain=1、VREF=2.5 V，阈值 0x300000（0.9375 V）取在
-     * 健康上限（K 型满量程 EMF≈54.9 mV）与 vbias=1＋burnout 开路稳态锚
-     * 0x5648C8（≈1.685 V，单端 P≈3.3 V／N≈1.625 V）之间。
+     * 热电偶：检测相 gain=16、VREF=2.5 V，阈值 0x500000（等效 ADC 输出
+     * 1.5625 V／等效输入 97.66 mV）。台架锚（vbias=1＋GAIN_16＋burnout）：
+     * 开路 200 ms 时≈0.394 V 仍在爬升，×16 后饱和 0x7FFFFF；健康 K 型满量程
+     * EMF≈54.9 mV → 输出≈0.878 V → 码≈0x2CF6xx；短接实测 0x01E0EB。
      */
-    CHECK(ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD == 0x300000L);
-    CHECK(analog_input_convert_thermocouple_wire(0x300001)
+    CHECK(ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD == 0x500000L);
+    CHECK(analog_input_convert_thermocouple_wire(0x500001)
           == ANALOG_INPUT_WIRE_BROKEN);
-    CHECK(analog_input_convert_thermocouple_wire(-0x300001)
+    CHECK(analog_input_convert_thermocouple_wire(-0x500001)
           == ANALOG_INPUT_WIRE_BROKEN);
-    CHECK(analog_input_convert_thermocouple_wire(0x300000)
+    CHECK(analog_input_convert_thermocouple_wire(0x500000)
           == ANALOG_INPUT_WIRE_NORMAL);
-    CHECK(analog_input_convert_thermocouple_wire(0x50000)
+    CHECK(analog_input_convert_thermocouple_wire(-0x500000)
           == ANALOG_INPUT_WIRE_NORMAL);
-    CHECK(analog_input_convert_thermocouple_wire(0x5648C8)
+    CHECK(analog_input_convert_thermocouple_wire(0x01E0EB)
+          == ANALOG_INPUT_WIRE_NORMAL);
+    CHECK(analog_input_convert_thermocouple_wire(0x2CF600)
+          == ANALOG_INPUT_WIRE_NORMAL);
+    CHECK(analog_input_convert_thermocouple_wire(0x7FFFFF)
           == ANALOG_INPUT_WIRE_BROKEN);
 
     /*

@@ -136,14 +136,19 @@ static void fill_break_config(sig24131_config_t* adc,
 
     switch ( type ) {
         case ANALOG_INPUT_TYPE_THERMOCOUPLE:
-            adc->gain                = SIG24131_GAIN_1;
+            adc->gain                = SIG24131_GAIN_16;
             adc->input_buffer_enable = 1U;
             adc->burnout_enable      = 1U;
             adc->vbias_enable        = 1U;
-            /* vbias=1 提供低阻偏置、充电快：开路时 AIN_P≈3.3 V 电源轨、
-             * AIN_N≈1.625 V，差模稳定≈1.685 V（码 0x5648C8），高于阈值 0x300000
-             * 判 BROKEN。vbias=0 虽能饱和到电源轨，但 burnout 小电流充输入电容
-             * 太慢（20/200 ms 均未到轨，历史实测）。 */
+            /* vbias=1 偏置＋GAIN_16 放大：开路差模在 200 ms 时≈0.394 V 仍在
+             * 爬升（稳态 1.685 V，τ≈0.75 s，自然稳需 2 s+），×16 后顶满量程
+             * 饱和到 0x7FFFFF，高于阈值 0x500000 判 BROKEN。健康 K 型满量程
+             * EMF≈54.9 mV → 输出≈0.878 V → 码≈0x2CF6xx，距阈值裕量充足；
+             * AIN_P/AIN_N 短接实测 raw=0x01E0EB（等效输入 2.29 mV，burnout
+             * 电流×约 1 kΩ 短接电阻）。gain>2 时器件忽略 BUF 位并强制开启输入
+             * 缓冲（驱动校验掩码 BUF），实测无害，input_buffer_enable=1 的
+             * 语义保留。不用 vbias=0（burnout 小电流充输入电容太慢），也不靠
+             * 加长等待（vbias=1＋单位增益稳态 τ≈0.75 s 太慢）。 */
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
@@ -329,7 +334,7 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
             detection_rate);
     } else {
         instance->wire_phase = WIRE_IDLE;
-        /* TC 检测相：vbias=1 偏置下的保守等待，2 转换@100 Hz 不够保险。 */
+        /* TC 检测相：GAIN_16 下约 73 ms 即饱和，200 ms 为保守等待。 */
         *first_check_delay_ms = ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS;
     }
     return ANALOG_INPUT_OK;
