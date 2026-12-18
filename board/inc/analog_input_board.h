@@ -89,28 +89,10 @@ extern "C" {
 /** @brief 配置变更后所需的转换次数。 */
 #define ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS 2U
 
-/**
- * @brief 热电偶开路幅值阈值（检测相 gain=16、VREF=2.5 V）。
- *
- * 码值 = 97.66 mV × 16 / 2.5 V × 2^23 = 0x500000（等效 ADC 输出
- * 1.5625 V，等效输入 97.66 mV）。台架锚（2026-12-18，vbias=1＋GAIN_16＋
- * burnout）：开路 200 ms 时差模≈0.394 V 仍在爬升（稳态 1.685 V、τ≈0.75 s），
- * ×16 后饱和 0x7FFFFF；健康 K 型满量程 EMF≈54.9 mV → 输出≈0.878 V →
- * 码≈0x2CF6xx；AIN_P/AIN_N 短接实测 0x01E0EB（等效输入 2.29 mV）。
- * 阈值距健康上限 1.78×、到饱和码 1.6×，两侧余量充足。
- * 历史：vbias=0 饱和太慢；vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s
- * 太慢，加等待不可行，故改用 GAIN_16＋本阈值。
- */
+/** @brief 热电偶开路幅值阈值（检测相 gain=16；推导见 README）。 */
 #define ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD 0x500000L
 
-/**
- * @brief 热电偶断线检测相建立等待时间，单位毫秒。
- *
- * GAIN_16 下开路差模约 73 ms（τ≈0.75 s，达饱和输入 0.156 V 时刻）即饱和到
- * 0x7FFFFF；200 ms 为保守值，待上板验证后可评估缩短。检测相数据率仍为 100 Hz。
- * 历史：vbias=0 时 burnout 小电流充输入电容太慢，20/200 ms 均未到轨；
- * vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s，自然稳需 2 s+，加等待不可行。
- */
+/** @brief 热电偶断线检测相建立等待时间（ms，保守值）。 */
 #define ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS 200U
 
 /** @brief 绑定到一个 SIG24131 通道的模拟输入对象。 */

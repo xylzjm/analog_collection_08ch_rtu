@@ -232,12 +232,7 @@ static void test_sample_dispatch(void)
 
 static void test_wire_verdicts(void)
 {
-    /*
-     * 热电偶：检测相 gain=16、VREF=2.5 V，阈值 0x500000（等效 ADC 输出
-     * 1.5625 V／等效输入 97.66 mV）。台架锚（vbias=1＋GAIN_16＋burnout）：
-     * 开路 200 ms 时≈0.394 V 仍在爬升，×16 后饱和 0x7FFFFF；健康 K 型满量程
-     * EMF≈54.9 mV → 输出≈0.878 V → 码≈0x2CF6xx；短接实测 0x01E0EB。
-     */
+    /* 热电偶：gain=16、阈值 0x500000（等效输入 97.66 mV）；锚点见 README。 */
     CHECK(ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD == 0x500000L);
     CHECK(analog_input_convert_thermocouple_wire(0x500001)
           == ANALOG_INPUT_WIRE_BROKEN);
@@ -254,13 +249,7 @@ static void test_wire_verdicts(void)
     CHECK(analog_input_convert_thermocouple_wire(0x7FFFFF)
           == ANALOG_INPUT_WIRE_BROKEN);
 
-    /*
-     * PT100 单端共模指纹：阈值 0x70A3D7（2.2 V）位于健康最坏
-     * 0x61FBA2（1.914 V）与正满量程 0x7FFFFF（2.5 V）之间。
-     * 台架锚点（BUF=0 配置）：健康 P=0x61FBA2 / N=0x53F42B；断 P 时
-     * P=0x7FFFFF、N=0x29FCCF；断回流线时两脚均饱和。
-     * BUF=1 配置下读数与回读待上板复核（预期电平不变）。
-     */
+    /* PT100：饱和阈值 0x70A3D7（2.2 V）；锚点见 README。 */
     CHECK(ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE == 0x70A3D7L);
     CHECK(analog_input_convert_rtd_wire_saturated(0x61FBA2) == 0U);
     CHECK(analog_input_convert_rtd_wire_saturated(0x53F42B) == 0U);
@@ -270,8 +259,7 @@ static void test_wire_verdicts(void)
     CHECK(analog_input_convert_rtd_wire_saturated(0x7FFFFF) == 1U);
     CHECK(analog_input_convert_rtd_wire_saturated(-0x61FBA2) == 0U);
 
-    /* 四态映射：都不饱和 NORMAL；仅 P 饱和 BROKEN_LEAD_P；仅 N 饱和
-     * BROKEN_LEAD_N；都饱和 BROKEN_RETURN（断回流/多线全断归并）。 */
+    /* 四态映射。 */
     CHECK(analog_input_convert_rtd_wire_classify(0U, 0U)
           == ANALOG_INPUT_WIRE_NORMAL);
     CHECK(analog_input_convert_rtd_wire_classify(1U, 0U)

@@ -490,7 +490,7 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
             break;
         }
         case DETECT_ABORT_SIG: {
-            /* 进入检测的写失败：降级 Unconfigured，等上位机重写。 */
+            /* 进入检测失败：降级 Unconfigured。 */
             status = Q_TRAN(&channel_ao_unconfigured);
             break;
         }
@@ -503,7 +503,7 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
 
             st = analog_input_check_wire_break(me->input, &ws, &wait);
             if ( st == ANALOG_INPUT_PENDING ) {
-                /* 检测分步推进（PT100 P/N 两相）：等 wait 后留在本态再查。 */
+                /* PENDING：等 wait 后留在本态再查。 */
                 QTimeEvt_armX(&me->te_settle, (wait != 0U) ? wait : 1U, 0U);
                 status = Q_HANDLED();
                 break;
@@ -520,7 +520,7 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
                 }
                 /* 完好：状态 0 随首个测量值一起上报。 */
             } else {
-                /* 检查失败：上报；本轮放弃，恢复测量后下窗口再检。 */
+                /* 检查失败：上报，本轮放弃。 */
                 publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
             }
 

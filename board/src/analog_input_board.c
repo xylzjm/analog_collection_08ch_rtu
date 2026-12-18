@@ -86,7 +86,7 @@ static void fill_config(sig24131_config_t* adc,
 {
     sig24131_default_config(adc);
 
-    /* 开启 SIG24131 快速启动模式（CONF0 bit18 FAST_ON）；该配置组合已在台架验证通过。 */
+    /* 开启 SIG24131 快速启动模式（CONF0 bit18）。 */
     adc->fast_startup = 1U;
     switch ( type ) {
         case ANALOG_INPUT_TYPE_THERMOCOUPLE:
@@ -140,21 +140,11 @@ static void fill_break_config(sig24131_config_t* adc,
             adc->input_buffer_enable = 1U;
             adc->burnout_enable      = 1U;
             adc->vbias_enable        = 1U;
-            /* vbias=1 偏置＋GAIN_16 放大：开路差模在 200 ms 时≈0.394 V 仍在
-             * 爬升（稳态 1.685 V，τ≈0.75 s，自然稳需 2 s+），×16 后顶满量程
-             * 饱和到 0x7FFFFF，高于阈值 0x500000 判 BROKEN。健康 K 型满量程
-             * EMF≈54.9 mV → 输出≈0.878 V → 码≈0x2CF6xx，距阈值裕量充足；
-             * AIN_P/AIN_N 短接实测 raw=0x01E0EB（等效输入 2.29 mV，burnout
-             * 电流×约 1 kΩ 短接电阻）。gain>2 时器件忽略 BUF 位并强制开启输入
-             * 缓冲（驱动校验掩码 BUF），实测无害，input_buffer_enable=1 的
-             * 语义保留。不用 vbias=0（burnout 小电流充输入电容太慢），也不靠
-             * 加长等待（vbias=1＋单位增益稳态 τ≈0.75 s 太慢）。 */
+            /* vbias=1 偏置＋GAIN_16：开路经 200 ms 即饱和到 0x7FFFFF（见 README）。 */
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
-            /* 新方案：P 相对地单端采（内部 2.5 V 基准、gain=1、BUF=1）。
-             * REF_EN 保持关闭表示不驱动 REFP 节点（台架实测验证可用，
-             * 以台架为准）；IDAC 与 fast_startup 继承 fill_config。 */
+            /* P 相对地单端采样（N 相仅 mux_p=AIN4）；REF_EN=0 不驱动 REFP。 */
             adc->reference                 = SIG24131_REF_INTERNAL_2V5;
             adc->internal_reference_enable = 0U;
             adc->gain                      = SIG24131_GAIN_1;
@@ -197,12 +187,7 @@ static uint8_t has_break_detection(analog_input_type_t type)
                : 0U;
 }
 
-/**
- * @brief 断线检测相的统一数据率：固定 100 Hz（TC 与 PT100 检测相都适用）。
- *
- * 恢复测量仍按通道原速率；TC 检测相等待单独决定（见
- * ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS），PT100 仍按 2 转换建立。
- */
+/** @brief 断线检测相统一数据率：固定 100 Hz。 */
 static uint32_t detection_rate_millihz(void)
 {
     return ANALOG_INPUT_BOARD_RATE_100_HZ;
@@ -334,7 +319,7 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
             detection_rate);
     } else {
         instance->wire_phase = WIRE_IDLE;
-        /* TC 检测相：GAIN_16 下约 73 ms 即饱和，200 ms 为保守等待。 */
+        /* TC 检测相保守等待。 */
         *first_check_delay_ms = ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS;
     }
     return ANALOG_INPUT_OK;
@@ -360,7 +345,7 @@ static analog_input_status_t disable_break_detection(analog_input_t* self,
         return ANALOG_INPUT_ERR_STATE;
     }
 
-    /* 幂等：任何 phase 都写回测量配置并复位到 IDLE。 */
+    /* 幂等：写回测量配置并复位阶段。 */
     fill_config(&adc, self->config.type);
     adc.data_rate = data_rate;
 
@@ -401,7 +386,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
         if ( instance->wire_phase == WIRE_P ) {
             status = read_sample(self, &sample_code);
             if ( status != ANALOG_INPUT_OK ) {
-                /* 读失败不改配置，交由 disable 写回测量配置。 */
+                /* 读失败不改配置。 */
                 instance->wire_phase = WIRE_IDLE;
                 return status;
             }
@@ -414,7 +399,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
                 instance->wire_phase = WIRE_IDLE;
                 return ANALOG_INPUT_ERR_STATE;
             }
-            /* N 相对地相：与 P 相同构，仅 mux_p 换成 AIN4。 */
+            /* N 相对地：仅 mux_p 换成 AIN4。 */
             fill_break_config(&adc, ANALOG_INPUT_TYPE_PT100);
             adc.mux_p     = SIG24131_MUX_AIN4;
             adc.data_rate = data_rate;
@@ -447,7 +432,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
         return ANALOG_INPUT_ERR_STATE;
     }
 
-    /* TC：原逻辑单次读取即得最终结果。 */
+    /* TC：单次读取即得结果。 */
     status = read_sample(self, &sample_code);
     if ( status != ANALOG_INPUT_OK ) {
         instance->wire_phase = WIRE_IDLE;

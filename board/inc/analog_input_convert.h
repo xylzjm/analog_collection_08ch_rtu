@@ -241,17 +241,7 @@ static inline analog_input_wire_status_t analog_input_convert_thermocouple_wire(
     return ANALOG_INPUT_WIRE_NORMAL;
 }
 
-/**
- * @brief PT100 单端检测相的饱和码值阈值（单位增益、内部 2.5 V 基准）。
- *
- * 码值 = 2.2 V / 2.5 V * 2^23 = 0x70A3D7（约 7381975）。
- * 台架锚点（2026-12-18）：健康 400 Ω 时 P=0x61FBA2（1.9137 V）、
- * N=0x53F42B（1.6397 V）；断 P 时 P 正饱和到 0x7FFFFF（2.5 V）、
- * N 约 0.82 V（0x29FCCF）；断 N 对称；断回流线时两脚都为 0x7FFFFF。
- * 阈值是精确 2.2 V（0x70A3D7），接近健康最坏 0x61FBA2 与正满量程
- * 0x7FFFFF 两端点的中值（真中点 0x70FDD0≈2.2069 V）。
- * 禁止使用 0x600000（1.875 V）：它低于健康最坏的 0x61FBA2，会误判。
- */
+/** @brief PT100 单端检测相饱和阈值（2.2 V，单位增益、内部 2.5 V 基准）。 */
 #define ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE 0x70A3D7L
 
 /**
@@ -266,10 +256,7 @@ static inline uint8_t analog_input_convert_rtd_wire_saturated(int32_t code)
 }
 
 /**
- * @brief 由 P/N 两相饱和二值判定 PT100 断线类型。
- *
- * 四态映射：都不饱和为 NORMAL；仅 P 饱和为 BROKEN_LEAD_P；仅 N 饱和为
- * BROKEN_LEAD_N；都饱和为 BROKEN_RETURN（回流线断，含多线全断归并）。
+ * @brief 由 P/N 两相饱和标志判定 PT100 断线类型。
  *
  * @param p_sat P 相饱和标志（非零为饱和）。
  * @param n_sat N 相饱和标志（非零为饱和）。
