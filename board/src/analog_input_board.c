@@ -145,12 +145,13 @@ static void fill_break_config(sig24131_config_t* adc,
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
-            /* 新方案：P 相对地单端采（内部 2.5 V 基准、gain=1、BUF=0）。
+            /* 新方案：P 相对地单端采（内部 2.5 V 基准、gain=1、BUF=1）。
              * REF_EN 保持关闭表示不驱动 REFP 节点（台架实测验证可用，
              * 以台架为准）；IDAC 与 fast_startup 继承 fill_config。 */
             adc->reference                 = SIG24131_REF_INTERNAL_2V5;
             adc->internal_reference_enable = 0U;
             adc->gain                      = SIG24131_GAIN_1;
+            adc->input_buffer_enable       = 1U;
             adc->mux_p                     = SIG24131_MUX_AIN5;
             adc->mux_n                     = SIG24131_MUX_AVSS;
             break;

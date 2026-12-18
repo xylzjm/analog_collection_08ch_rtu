@@ -243,8 +243,9 @@ static void test_wire_verdicts(void)
     /*
      * PT100 单端共模指纹：阈值 0x70A3D7（2.2 V）位于健康最坏
      * 0x61FBA2（1.914 V）与正满量程 0x7FFFFF（2.5 V）之间。
-     * 台架锚点：健康 P=0x61FBA2 / N=0x53F42B；断 P 时 P=0x7FFFFF、
-     * N=0x29FCCF；断回流线时两脚均饱和。
+     * 台架锚点（BUF=0 配置）：健康 P=0x61FBA2 / N=0x53F42B；断 P 时
+     * P=0x7FFFFF、N=0x29FCCF；断回流线时两脚均饱和。
+     * BUF=1 配置下读数与回读待上板复核（预期电平不变）。
      */
     CHECK(ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE == 0x70A3D7L);
     CHECK(analog_input_convert_rtd_wire_saturated(0x61FBA2) == 0U);
