@@ -58,7 +58,7 @@ QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和�
 
 `config` 生成的事件负载遵循 `ch_config_t` 归一化契约：非 TC 类型的 `tc_type` 置 `CH_TC_TYPE_NONE`，非线性类型的 `linear_min/max` 清零。
 
-`channel_ao_test` 的 L2 轨迹只打印状态迁移与信号名，不打印 `MEASURE_SIG.value`；真实通道故障发布的规范 NaN 需由完整应用固件注入真实故障后用 `mbpoll` FC04 读输入寄存器验证，本上下文不能断言发布值。
+TC/PT100 断线检测位于 Detecting 超状态，叶子状态名为 `checking`（一轮检查）和 `broken`（断线锁存，1 s 重检）；`detecting` 作为超状态名保留。`channel_ao_test` 的 L2 轨迹只打印状态迁移与信号名，不打印 `MEASURE_SIG.value`；真实通道故障发布的规范 NaN 需由完整应用固件注入真实故障后用 `mbpoll` FC04 读输入寄存器验证，本上下文不能断言发布值。
 
 测试步骤与预期输出（以 0-10 V 线性通道为例，避免依赖传感器断线硬件状态）：
 
@@ -91,10 +91,11 @@ settle 0
 posted settle to ch0
 ch0: sig=SETTLE_SIG @ measuring (no transition)
 breakwin 0
-ch0: BREAK_WINDOW_SIG: measuring -> detecting
+ch0: BREAK_WINDOW_SIG: measuring -> checking
+ch0: DETECT_ABORT_SIG: checking -> unconfigured
 ```
 
-对 TC/PT100 通道，若检查确认断线，通道留在 `detecting` 并每 1 s 重检（不采样、不 disable；`breakwin` 可手动触发新一轮重检），恢复健康后才经 `disable` 回 `settling`→`measuring`。断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao      ch0: fault entered: tc_break`、`I/channel_ao      ch0: fault cleared: tc_break`），不会在每个采样拍或每次同状态重检重复打印。退出：
+示例为 0-10 V 线性通道，检测不被支持，Checking entry 的 `start_detection()` enable 失败后经自投 `DETECT_ABORT_SIG` 降级 `unconfigured`。对 TC/PT100 通道，若检查确认断线，`checking` 检查 OK 且非 NORMAL 后转 `broken` 锁存并每 1 s 重检（不采样、不 disable；`breakwin` 在 `broken` 下触发 `Broken -> Checking` 开始新一轮）；检查错误则先复位 `wire=NORMAL`，再 disable：成功回 `settling`→`measuring`，失败直接降级 `unconfigured`（不经 `DETECT_ABORT_SIG`）；恢复健康走同一 `OK+NORMAL` 路径（disable 失败同样直接降级 `unconfigured`，状态 0 随首拍测量上报）。断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao      ch0: fault entered: tc_break`、`I/channel_ao      ch0: fault cleared: tc_break`），不会在每个采样拍或每次同状态重检重复打印。退出：
 
 ```text
 exit

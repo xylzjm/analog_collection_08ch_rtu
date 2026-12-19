@@ -18,7 +18,7 @@ Q_DEFINE_THIS_MODULE("channel_ao")
 /** @brief 改配重入事件；由全部八个实例共享。 */
 static QEvt const applyEvt = QEVT_INITIALIZER(APPLY_SIG);
 
-/** @brief 断线检测进入失败后的自投降级事件。 */
+/** @brief 断线检测启动失败后的自投降级事件。 */
 static QEvt const detectAbortEvt = QEVT_INITIALIZER(DETECT_ABORT_SIG);
 
 /* 通道类型码必须与 analog_input_type_t 的编码一致。 */
@@ -51,6 +51,8 @@ static QState channel_ao_root(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e);
+static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e);
+static QState channel_ao_broken(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_settling(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_measuring(channel_ao_t* const me, QEvt const* const e);
 
@@ -202,11 +204,9 @@ static void publish_applied(channel_ao_t* me, uint8_t applied)
 }
 
 /**
- * @brief 启动一轮断线检测并 arm 检查定时器。
- *
- * @return 成功返回 true；失败已发布状态 7 + applied=0 并自投降级事件。
+ * @brief 启动一轮断线检测并 arm 检查定时器；失败走 fail-stop 降级事件。
  */
-static bool start_detection(channel_ao_t* me)
+static void start_detection(channel_ao_t* me)
 {
     uint32_t delay = 0U;
     analog_input_status_t st;
@@ -217,10 +217,9 @@ static bool start_detection(channel_ao_t* me)
         publish_applied(me, 0U);
         QACTIVE_POST(Q_ACTIVE_UPCAST(me), &detectAbortEvt,
                      Q_ACTIVE_UPCAST(me));
-        return false;
+        return;
     }
     QTimeEvt_armX(&me->te_settle, (delay != 0U) ? delay : 1U, 0U);
-    return true;
 }
 
 /**
@@ -415,9 +414,11 @@ static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const 
             if ( Q_EVT_CAST(config_set_evt_t)->ch == me->ch ) {
                 me->pending = Q_EVT_CAST(config_set_evt_t)->cfg;
                 QACTIVE_POST(Q_ACTIVE_UPCAST(me), &applyEvt, Q_ACTIVE_UPCAST(me));
+                status = Q_HANDLED();
+            } else {
+                status = Q_UNHANDLED();
             }
             /* 连续改配合并到最新的待应用配置。 */
-            status = Q_HANDLED();
             break;
         }
         case APPLY_SIG: {
@@ -467,7 +468,7 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
                 QACTIVE_POST(Q_ACTIVE_UPCAST(me), &applyEvt, Q_ACTIVE_UPCAST(me));
                 status = Q_TRAN(&channel_ao_unconfigured);
             } else {
-                status = Q_HANDLED();
+                status = Q_UNHANDLED();
             }
             break;
         }
@@ -480,17 +481,15 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
 }
 
 /**
- * @brief Detecting：硬件断线检测模式；确认断线后锁存并 1 s 重检。
+ * @brief Detecting：断线检测超状态（Checking/Broken）。
  */
 static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
 {
     QState status;
 
     switch ( e->sig ) {
-        case Q_ENTRY_SIG: {
-            /* 此处不发布断线结果：断线在检查完成时才揭示。 */
-            (void)start_detection(me);
-            status = Q_HANDLED();
+        case Q_INIT_SIG: {
+            status = Q_TRAN(&channel_ao_checking);
             break;
         }
         case Q_EXIT_SIG: {
@@ -504,9 +503,24 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
             status = Q_TRAN(&channel_ao_unconfigured);
             break;
         }
-        case BREAK_WINDOW_SIG: {
-            /* 断线锁存期 1 s 重检：重新 enable 开始新一轮检查。 */
-            (void)start_detection(me);
+        default: {
+            status = Q_SUPER(&channel_ao_working);
+            break;
+        }
+    }
+    return status;
+}
+
+/**
+ * @brief Checking：一轮断线检查（enable -> PENDING/SETTLE 循环）。
+ */
+static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e)
+{
+    QState status;
+
+    switch ( e->sig ) {
+        case Q_ENTRY_SIG: {
+            start_detection(me);
             status = Q_HANDLED();
             break;
         }
@@ -531,15 +545,15 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
                 me->wire = (uint8_t)ws;
                 code     = wire_status_code(me->cfg.type, me->wire);
                 if ( code != (uint16_t)CH_STATUS_OK ) {
-                    /* 断线锁存：发布 NaN+故障码，留在检测态 1 s 后重检。 */
+                    /* 断线锁存：发布 NaN+故障码，转 Broken 等 1 s 重检。 */
                     publish(me, 0.0f, code);
-                    QTimeEvt_armX(&me->te_break, CHANNEL_AO_BREAK_RETRY_MS, 0U);
-                    status = Q_HANDLED();
+                    status = Q_TRAN(&channel_ao_broken);
                     break;
                 }
                 /* 完好：状态 0 随首个测量值一起上报。 */
             } else {
-                /* 检查失败：上报，本轮放弃。 */
+                /* 检查错误不是断线结论：清旧锁存，避免 Settling 采样沿用。 */
+                me->wire = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
                 publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
             }
 
@@ -557,7 +571,37 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
             break;
         }
         default: {
-            status = Q_SUPER(&channel_ao_working);
+            status = Q_SUPER(&channel_ao_detecting);
+            break;
+        }
+    }
+    return status;
+}
+
+/**
+ * @brief Broken：断线锁存子状态；1 s 单次重检后回 Checking。
+ */
+static QState channel_ao_broken(channel_ao_t* const me, QEvt const* const e)
+{
+    QState status;
+
+    switch ( e->sig ) {
+        case Q_ENTRY_SIG: {
+            QTimeEvt_armX(&me->te_break, CHANNEL_AO_BREAK_RETRY_MS, 0U);
+            status = Q_HANDLED();
+            break;
+        }
+        case Q_EXIT_SIG: {
+            (void)QTimeEvt_disarm(&me->te_break);
+            status = Q_HANDLED();
+            break;
+        }
+        case BREAK_WINDOW_SIG: {
+            status = Q_TRAN(&channel_ao_checking);
+            break;
+        }
+        default: {
+            status = Q_SUPER(&channel_ao_detecting);
             break;
         }
     }
@@ -629,7 +673,7 @@ static QState channel_ao_measuring(channel_ao_t* const me, QEvt const* const e)
             break;
         }
         case BREAK_WINDOW_SIG: {
-            /* 模式切换在 Detecting 的 entry 动作中完成。 */
+            /* 进入 Detecting 超状态，经 INIT 到 Checking 启动检查。 */
             status = Q_TRAN(&channel_ao_detecting);
             break;
         }
@@ -652,6 +696,12 @@ char const* channel_ao_state_name(QStateHandler state)
     }
     if ( state == Q_STATE_CAST(&channel_ao_detecting) ) {
         return "detecting";
+    }
+    if ( state == Q_STATE_CAST(&channel_ao_checking) ) {
+        return "checking";
+    }
+    if ( state == Q_STATE_CAST(&channel_ao_broken) ) {
+        return "broken";
     }
     if ( state == Q_STATE_CAST(&channel_ao_settling) ) {
         return "settling";
