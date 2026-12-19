@@ -315,8 +315,7 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
     if ( self->config.type == ANALOG_INPUT_TYPE_PT100 ) {
         instance->wire_phase       = WIRE_P;
         instance->wire_p_saturated = 0U;
-        *first_check_delay_ms      = analog_input_convert_settle_delay_ms(
-            detection_rate);
+        *first_check_delay_ms      = analog_input_convert_settle_delay_ms(detection_rate);
     } else {
         instance->wire_phase = WIRE_IDLE;
         /* TC 检测相保守等待。 */
@@ -358,8 +357,8 @@ static analog_input_status_t disable_break_detection(analog_input_t* self,
 
     instance->wire_phase       = WIRE_IDLE;
     instance->wire_p_saturated = 0U;
-    *first_conversion_delay_ms = analog_input_convert_settle_delay_ms(
-        self->config.sample_rate_millihz);
+    *first_conversion_delay_ms =
+        analog_input_convert_settle_delay_ms(self->config.sample_rate_millihz);
     return ANALOG_INPUT_OK;
 }
 
@@ -403,16 +402,15 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
             fill_break_config(&adc, ANALOG_INPUT_TYPE_PT100);
             adc.mux_p     = SIG24131_MUX_AIN4;
             adc.data_rate = data_rate;
-            status        = map_status(
-                sig24131_write_config(instance->device, &adc));
+            status        = map_status(sig24131_write_config(instance->device, &adc));
             if ( status != ANALOG_INPUT_OK ) {
                 mark_unconfigured(self);
                 instance->wire_phase = WIRE_IDLE;
                 return status;
             }
             instance->wire_phase = WIRE_N;
-            *wait_ms             = analog_input_convert_settle_delay_ms(
-                detection_rate);
+            *wait_ms =
+                analog_input_convert_settle_delay_ms(detection_rate);
             return ANALOG_INPUT_PENDING;
         }
 
@@ -422,9 +420,10 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
                 instance->wire_phase = WIRE_IDLE;
                 return status;
             }
-            sat          = analog_input_convert_rtd_wire_saturated(sample_code);
-            *wire_status = analog_input_convert_rtd_wire_classify(
-                instance->wire_p_saturated, sat);
+            sat = analog_input_convert_rtd_wire_saturated(sample_code);
+            *wire_status =
+                analog_input_convert_rtd_wire_classify(instance->wire_p_saturated,
+                                                       sat);
             instance->wire_phase = WIRE_DONE;
             return ANALOG_INPUT_OK;
         }

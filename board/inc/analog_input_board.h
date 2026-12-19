@@ -93,7 +93,10 @@ extern "C" {
 #define ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD 0x500000L
 
 /** @brief 热电偶断线检测相建立等待时间（ms，保守值）。 */
-#define ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS 200U
+#define ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS 150U
+
+/** @brief PT100 单端检测相饱和阈值（2.2V，单位增益、内部 2.5V 基准）。 */
+#define ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE 0x70A3D7L
 
 /** @brief 绑定到一个 SIG24131 通道的模拟输入对象。 */
 typedef struct {

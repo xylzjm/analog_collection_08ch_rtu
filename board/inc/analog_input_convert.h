@@ -45,7 +45,7 @@ static inline float analog_input_convert_adc_volts(int32_t sample_code,
 }
 
 /**
- * @brief 把 4-20 mA 或 0-10 V 采样转换为工程量。
+ * @brief 把 4-20mA 或 0-10V 采样转换为工程量。
  *
  * @param type 输入类别；用于选择电气量程。
  * @param sample_code 有符号 24 位转换码值。
@@ -240,9 +240,6 @@ static inline analog_input_wire_status_t analog_input_convert_thermocouple_wire(
     }
     return ANALOG_INPUT_WIRE_NORMAL;
 }
-
-/** @brief PT100 单端检测相饱和阈值（2.2 V，单位增益、内部 2.5 V 基准）。 */
-#define ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE 0x70A3D7L
 
 /**
  * @brief 判断 PT100 单端检测相的原始码是否已正饱和。
