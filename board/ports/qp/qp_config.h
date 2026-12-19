@@ -152,7 +152,7 @@
 
 // <c1>Enable active object stop API (QACTIVE_CAN_STOP)
 // <i>NOTE: Not recommended
-//#define QACTIVE_CAN_STOP
+#define QACTIVE_CAN_STOP
 // </c>
 
 // <c1>Enable context switch callback *without* QS (QF_ON_CONTEXT_SW)

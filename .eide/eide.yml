@@ -262,7 +262,6 @@ targets:
       defineList:
         - AT32F421C8T7
         - APP_TEST
-        - QACTIVE_CAN_STOP
       incList:
         - .
         - .cmsis/include
