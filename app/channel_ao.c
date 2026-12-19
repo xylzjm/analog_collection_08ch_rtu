@@ -202,6 +202,28 @@ static void publish_applied(channel_ao_t* me, uint8_t applied)
 }
 
 /**
+ * @brief 启动一轮断线检测并 arm 检查定时器。
+ *
+ * @return 成功返回 true；失败已发布状态 7 + applied=0 并自投降级事件。
+ */
+static bool start_detection(channel_ao_t* me)
+{
+    uint32_t delay = 0U;
+    analog_input_status_t st;
+
+    st = analog_input_enable_break_detection(me->input, &delay);
+    if ( st != ANALOG_INPUT_OK ) {
+        publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+        publish_applied(me, 0U);
+        QACTIVE_POST(Q_ACTIVE_UPCAST(me), &detectAbortEvt,
+                     Q_ACTIVE_UPCAST(me));
+        return false;
+    }
+    QTimeEvt_armX(&me->te_settle, (delay != 0U) ? delay : 1U, 0U);
+    return true;
+}
+
+/**
  * @brief 一次采样步骤：读取、滤波、转换、发布。
  */
 static void do_sample(channel_ao_t* me)
@@ -276,9 +298,11 @@ static bool apply_pending(channel_ao_t* me)
         return false;
     }
 
-    old_cfg       = me->cfg;
-    me->cfg       = me->pending;
-    me->settle_ms = delay;
+    old_cfg          = me->cfg;
+    me->cfg          = me->pending;
+    me->settle_ms    = delay;
+    me->wire         = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
+    me->fault_status = (uint16_t)CH_STATUS_OK;
     /* 改配必复位（含换类型/换速率）：防跨量程脏窗口残留，α 随速率重算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
     elog_info("channel_ao",
@@ -456,7 +480,7 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
 }
 
 /**
- * @brief Detecting：硬件处于断线检测模式，不更新测量值。
+ * @brief Detecting：硬件断线检测模式；确认断线后锁存并 1 s 重检。
  */
 static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
 {
@@ -464,31 +488,26 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
 
     switch ( e->sig ) {
         case Q_ENTRY_SIG: {
-            uint32_t delay = 0U;
-            analog_input_status_t st;
-
             /* 此处不发布断线结果：断线在检查完成时才揭示。 */
-            st = analog_input_enable_break_detection(me->input, &delay);
-            if ( st != ANALOG_INPUT_OK ) {
-                publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
-                publish_applied(me, 0U);
-                QACTIVE_POST(Q_ACTIVE_UPCAST(me), &detectAbortEvt,
-                             Q_ACTIVE_UPCAST(me));
-                status = Q_HANDLED();
-                break;
-            }
-            QTimeEvt_armX(&me->te_settle, (delay != 0U) ? delay : 1U, 0U);
+            (void)start_detection(me);
             status = Q_HANDLED();
             break;
         }
         case Q_EXIT_SIG: {
             (void)QTimeEvt_disarm(&me->te_settle);
+            (void)QTimeEvt_disarm(&me->te_break);
             status = Q_HANDLED();
             break;
         }
         case DETECT_ABORT_SIG: {
-            /* 进入检测失败：降级 Unconfigured。 */
+            /* 检测启动失败：降级 Unconfigured。 */
             status = Q_TRAN(&channel_ao_unconfigured);
+            break;
+        }
+        case BREAK_WINDOW_SIG: {
+            /* 断线锁存期 1 s 重检：重新 enable 开始新一轮检查。 */
+            (void)start_detection(me);
+            status = Q_HANDLED();
             break;
         }
         case SETTLE_SIG: {
@@ -512,8 +531,11 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
                 me->wire = (uint8_t)ws;
                 code     = wire_status_code(me->cfg.type, me->wire);
                 if ( code != (uint16_t)CH_STATUS_OK ) {
-                    /* 断线在检查完成的瞬间揭示；发布口按状态置 NaN。 */
+                    /* 断线锁存：发布 NaN+故障码，留在检测态 1 s 后重检。 */
                     publish(me, 0.0f, code);
+                    QTimeEvt_armX(&me->te_break, CHANNEL_AO_BREAK_RETRY_MS, 0U);
+                    status = Q_HANDLED();
+                    break;
                 }
                 /* 完好：状态 0 随首个测量值一起上报。 */
             } else {

@@ -28,14 +28,20 @@ extern "C" {
 /** @brief 设备寄存器块的基址（保持寄存器）。 */
 #define REG_MAP_DEV_BASE 128U
 
-/** @brief 每个通道遥测块的寄存器数（输入寄存器）。 */
-#define REG_MAP_CH_IN_LEN 8U
+/** @brief 每个通道遥测块的寄存器数（输入寄存器：float32 + 状态）。 */
+#define REG_MAP_CH_IN_LEN 3U
 
 /** @brief 通道遥测块之间的地址步进（输入寄存器）。 */
-#define REG_MAP_CH_IN_STRIDE 8U
+#define REG_MAP_CH_IN_STRIDE 3U
 
-/** @brief 系统块的基址（输入寄存器）。 */
-#define REG_MAP_SYS_BASE 64U
+/** @brief 系统块基址（输入寄存器：冷端温度 + 故障字）。 */
+#define REG_MAP_SYS_BASE 24U
+
+/** @brief 系统块的寄存器数（输入寄存器）。 */
+#define REG_MAP_SYS_LEN 3U
+
+/** @brief 输入寄存器总长度（地址 0..26，紧凑无保留占位）。 */
+#define REG_MAP_INPUT_LEN 27U
 
 /** @brief 出厂默认 Modbus 从站地址（单一来源：核心）。 */
 #define REG_MAP_DEFAULT_DEV_ADDR MODBUS_SLAVE_ADDRESS_MIN
@@ -56,8 +62,7 @@ typedef enum {
 typedef enum {
     REG_SPAN_CH_CFG = 0, /**< 通道配置块（10 个寄存器）。 */
     REG_SPAN_DEV,        /**< 设备寄存器（从站地址）。 */
-    REG_SPAN_CH_IN,      /**< 通道遥测块（8 个寄存器）。 */
-    REG_SPAN_SYS         /**< 系统块（CJC + 故障字）。 */
+    REG_SPAN_INPUT       /**< 输入区（27 个寄存器连续布局）。 */
 } reg_span_kind_t;
 
 /** @brief 一个连续的已映射区域（跨度）。 */
@@ -127,19 +132,15 @@ uint16_t reg_map_dev_decode(const uint8_t* buf);
 /*----------------------------------------------------------------------------*/
 
 /**
- * @brief 由输入区状态组装输入寄存器。
+ * @brief 由输入区状态按绝对地址组装输入寄存器。
  *
- * 各参数列表就是输入区的原始状态（调用者拥有的镜像）；保留寄存器回读为
- * 0，无需状态。派发与保持寄存器路径完全一致，按 span->kind 进行：
- * REG_SPAN_CH_IN 使用 span->channel 及相对 span->base 的偏移，
- * REG_SPAN_SYS 组装 CJC 与故障字；其他种类一律回读为 0。
+ * 输入区为 0..26 的紧凑连续布局：0..23 为 8 个通道块（每块 3 寄存器：
+ * float32 高/低字 + 状态字），24..25 为冷端温度 float32，26 为设备故障字。
  *
  * @param value 每通道最近测量值（BOARD_CHANNEL_COUNT 项）。
  * @param status 每通道状态码。
  * @param cjc_temp 冷端温度。
- * @param fault_word 设备故障字（寄存器 68）。
- * @param span 该范围命中的跨度，由 reg_map_check() 给出；必须包含
- *        [start, start + count)。
+ * @param fault_word 设备故障字（寄存器 26）。
  * @param start 首寄存器地址（0 基）。
  * @param count 寄存器数量。
  * @param buf 接收 count * 2 字节，按线上字节序。
@@ -148,7 +149,6 @@ void reg_map_input_encode(const float* value,
                           const uint16_t* status,
                           float cjc_temp,
                           uint16_t fault_word,
-                          const reg_span_t* span,
                           uint16_t start,
                           uint16_t count,
                           uint8_t* buf);

@@ -25,15 +25,18 @@ extern "C" {
  */
 #define CHANNEL_AO_QUEUE_LEN 13U
 
-/** @brief 断线检查周期，单位 tick（3 s）。 */
+/** @brief 正常测量期的断线检查周期，单位 tick（3 s）。 */
 #define CHANNEL_AO_BREAK_WINDOW_MS 3000U
+
+/** @brief 断线锁存期的重检周期，单位 tick（1 s）。 */
+#define CHANNEL_AO_BREAK_RETRY_MS 1000U
 
 /** @brief AoChannel 活动对象。 */
 typedef struct {
     QActive super;         /**< 活动对象基类。 */
     QTimeEvt te_sample;    /**< 采样周期定时器。 */
     QTimeEvt te_settle;    /**< 稳定/检查期限定时器。 */
-    QTimeEvt te_break;     /**< 断线窗口定时器。 */
+    QTimeEvt te_break;     /**< 断线窗口/重检定时器。 */
     analog_input_t* input; /**< 板级通道对象（借用）。 */
     ch_config_t cfg;       /**< 生效配置。 */
     ch_config_t pending;   /**< 等待 APPLY_SIG 的配置。 */

@@ -346,7 +346,7 @@ static void status_exec(char* tok[], uint8_t argc)
     }
     cb    = &modbus_slave_board_get()->callbacks;
     fault = 0U;
-    if ( cb->input_registers(cb->ctx, (uint16_t)(REG_MAP_SYS_BASE + 4U), 1U,
+    if ( cb->input_registers(cb->ctx, (uint16_t)(REG_MAP_SYS_BASE + 2U), 1U,
                              reg, MODBUS_SLAVE_REG_READ)
          == MODBUS_SLAVE_EX_NONE ) {
         fault = modbus_slave_get_u16(reg);

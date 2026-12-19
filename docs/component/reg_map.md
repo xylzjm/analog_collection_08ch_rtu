@@ -13,30 +13,35 @@
 ## 1. 数据空间与跨度表（地图唯一出处）
 
 `reg_space_t`（coil/discrete/holding/input）、`reg_span_kind_t`（CH_CFG/DEV/
-CH_IN/SYS）、`reg_span_t`（space/base/n/kind/channel）。一张按 `space` 分段的
+INPUT）、`reg_span_t`（space/base/n/kind/channel）。一张按 `space` 分段的
 静态 const 表即寄存器地图的唯一出处：holding 段 9 项（8×`CH_CFG` @ 16n +
-`DEV` @ 128）、input 段 9 项（8×`CH_IN` @ 8n + `SYS` @ 64..71，n 均为 0 基通道
-号）、coil/discrete 段**为空**。"空间有无映射"由表回答，产品裁剪零成本。
+`DEV` @ 128）、input 段 **1 项**（`INPUT` @ 0..26，长度 27，紧凑连续无保留
+占位，channel 固定 0xFF）、coil/discrete 段**为空**。"空间有无映射"由表回答，
+产品裁剪零成本。
 
-- **8 位置单源**：通道行由 `board_config.h` 的 `BOARD_POSITIONS` X 宏展开（与 KV
-  默认表同源），行数编译期守卫——不存在第二份手维护的位置清单。
-- **SKU 装配数过滤**：表描述底板 8 位置全布局，`reg_map_find`（文件内 static）
-  把未装配位置（`channel >= BOARD_CHANNEL_COUNT`）过滤为 EX 02——既有通道地址
-  不随装配数变化。
+- **8 位置单源**：保持通道行由 `board_config.h` 的 `BOARD_POSITIONS` X 宏展开
+  （与 KV 默认表同源），行数编译期守卫——不存在第二份手维护的位置清单。
+- **SKU 装配数过滤**：表描述底板 8 位置全布局。保持通道行把未装配位置
+  （`channel >= BOARD_CHANNEL_COUNT`）过滤为 EX 02；输入区为单跨度，`reg_map_find`
+  校验少通道 SKU 的未装配通道区间 `[BOARD_CHANNEL_COUNT*3, 24)` 返回 EX 02，系统区
+  24..26 固定有效；整段 0..26 全读仅在 8 通道全装配时成功。既有通道地址不随装配数
+  变化。
 - 字段一律枚举类型直用（类型安全、自文档），表在 ROM。几何常量
   （`REG_MAP_CH_CFG_LEN`、`REG_MAP_DEV_BASE`、`REG_MAP_CH_IN_LEN/_STRIDE`、
-  `REG_MAP_SYS_BASE`、`REG_MAP_DEFAULT_DEV_ADDR`）定义在 `reg_map.h`。
+  `REG_MAP_SYS_BASE`、`REG_MAP_SYS_LEN`、`REG_MAP_INPUT_LEN`、
+  `REG_MAP_DEFAULT_DEV_ADDR`）定义在 `reg_map.h`。
 
 ## 2. 寻址与异常口径
 
 `reg_map_find(space, start, count)`（文件内 static）：[start, start+count) 整体落在
-某跨度内 → 该跨度；否则 NULL。`reg_map_check(...)`：唯一的寻址入口，异常码 + 命中
+某跨度内 → 该跨度；否则 NULL。输入区单跨度还要排除少通道 SKU 的未装配通道区间
+`[BOARD_CHANNEL_COUNT*3, 24)`。`reg_map_check(...)`：唯一的寻址入口，异常码 + 命中
 跨度输出。
 
 | 情形 | 码 | 归属 |
 | --- | --- | --- |
 | 空间无任何跨度（本产品 coil/discrete） | EX 01（ILLEGAL_FUNCTION） | `reg_map_check` |
-| 有跨度但区间不整体落在单跨度内（越界/空档/跨块） | EX 02（ILLEGAL_DATA_ADDRESS） | `reg_map_check` |
+| 有跨度但区间不整体落在单跨度内（越界/空档/跨块/SKU 未装配通道区间） | EX 02（ILLEGAL_DATA_ADDRESS） | `reg_map_check` |
 | 命中但写值语义非法 | EX 03 | 写事务（`modbus_ao.c` `config_validate`/`addr_valid`） |
 | 固化/读回失败 | EX 04 | 写事务（`modbus_ao.c` `save_cfg`/`save_addr`） |
 
@@ -53,10 +58,11 @@ EX 01 口径：空间整体不存在 = 函数不支持（比 EX 02 诚实——�
   写天然正确。往返无损：`decode(encode(x)) == normalize(x)`。
 - **设备寄存器 codec**：`reg_map_dev_encode/decode`（u16 直通；范围校验归写事务）。
 - **输入区编码**：`reg_map_input_encode(value, status, cjc_temp, fault_word,
-  span, start, count, buf)`（值/状态/CJC/故障字逐段拼装，保留槽读 0；无写路径）。
-  按 `span->kind` 分派（与保持寄存器路径同式）：`CH_IN` 用 `span->channel` 与
-  `addr - span->base` 偏移，`SYS` 用 CJC/故障字；`span` 由 `reg_map_check` 命中
-  后传入。
+  start, count, buf)`（无写路径）。按绝对地址派发：0..23 为 8 个通道块（每块 3
+  寄存器：float32 高/低字 + 状态字），24..25 为冷端温度 float32，26 为故障字；
+  不再按 span 种类分支，调用前由
+  `reg_map_check(REG_SPACE_INPUT, start, count, NULL)` 校验连续性/越界/SKU
+  未装配区间。
 
 ## 4. 故障字合成
 
@@ -69,4 +75,5 @@ EX 01 口径：空间整体不存在 = 函数不支持（比 EX 02 诚实——�
 映射 → `channel_ao.c` 的 `wire_status_code()`；从站地址合法性 → `modbus_ao.c` 的
 `addr_valid()`。
 
-验证：`tests/test_reg_map.c`（跨度穷举、编解码往返、输入区布局、故障字）。
+验证：`tests/test_reg_map.c`（跨度穷举、编解码往返、输入区 0..26 全段/子区间布局、
+规范 NaN 透传、故障字）。

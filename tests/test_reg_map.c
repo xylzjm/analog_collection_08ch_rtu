@@ -303,17 +303,26 @@ static int model_check(reg_space_t space,
     }
 
     end = (uint32_t)start + (uint32_t)count;
-    for ( i = 0; i < 9; ++i ) {
-        uint32_t b;
-        uint32_t n;
+    if ( space == REG_SPACE_INPUT ) {
+        uint32_t ch_end = (uint32_t)BOARD_CHANNEL_COUNT
+                          * (uint32_t)REG_MAP_CH_IN_STRIDE;
 
-        if ( space == REG_SPACE_HOLDING ) {
-            b = (uint32_t)holding_base[i];
-            n = (uint32_t)holding_len[i];
-        } else {
-            b = (uint32_t)(i * 8);
-            n = 8U;
+        if ( (uint32_t)start < (uint32_t)REG_MAP_INPUT_LEN
+             && end <= (uint32_t)REG_MAP_INPUT_LEN ) {
+            if ( ch_end >= (uint32_t)REG_MAP_SYS_BASE ) {
+                return MODEL_EX_NONE;
+            }
+            if ( !(((uint32_t)start < (uint32_t)REG_MAP_SYS_BASE)
+                   && (end > ch_end)) ) {
+                return MODEL_EX_NONE;
+            }
         }
+        return MODEL_EX_02;
+    }
+    for ( i = 0; i < 9; ++i ) {
+        uint32_t b = (uint32_t)holding_base[i];
+        uint32_t n = (uint32_t)holding_len[i];
+
         if ( (b <= (uint32_t)start) && (end <= (b + n)) ) {
             return MODEL_EX_NONE;
         }
@@ -382,9 +391,15 @@ static void test_span_exhaustive(void)
     CHECK(reg_map_check(REG_SPACE_HOLDING, 8U, 4U, NULL)
           == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
 
-    /* 跨输入块 8 / 系统块的读取被拒绝。 */
-    CHECK(reg_map_check(REG_SPACE_INPUT, 60U, 8U, NULL)
+    /* 输入区紧凑连续：整段读取成功，跨通道/通道到系统区均成功，越界拒绝。 */
+    CHECK(reg_map_check(REG_SPACE_INPUT, 0U, REG_MAP_INPUT_LEN, NULL)
+          == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_INPUT_LEN, 1U, NULL)
           == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_INPUT_LEN - 1U, 2U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_INPUT, 23U, 4U, NULL)
+          == MODBUS_SLAVE_EX_NONE);
 
     /* 线圈和离散输入空间根本没有数据空间（因此永远不会报告命中的段）。 */
     CHECK(reg_map_check(REG_SPACE_COIL, 0U, 1U, NULL)
@@ -393,7 +408,7 @@ static void test_span_exhaustive(void)
           == MODBUS_SLAVE_EX_ILLEGAL_FUNCTION);
 }
 
-/** @brief 通道段携带自己的标识；非通道段使用 0xFF。 */
+/** @brief 保持通道段携带通道号；设备行与输入区单跨度通道号为 0xFF。 */
 static void test_span_identity(void)
 {
     const reg_span_t* span = NULL;
@@ -408,10 +423,15 @@ static void test_span_identity(void)
           == MODBUS_SLAVE_EX_NONE);
     CHECK((span != NULL) && (span->channel == 0xFFU));
 
-    CHECK(reg_map_check(REG_SPACE_INPUT, 56U, 1U, &span) == MODBUS_SLAVE_EX_NONE);
-    CHECK((span != NULL) && (span->channel == 7U));
-    CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_SYS_BASE, 1U, &span)
+    CHECK(reg_map_check(REG_SPACE_INPUT, 0U, REG_MAP_INPUT_LEN, &span)
           == MODBUS_SLAVE_EX_NONE);
+    CHECK((span != NULL) && (span->kind == REG_SPAN_INPUT));
+    CHECK((span != NULL) && (span->base == 0U));
+    CHECK((span != NULL) && (span->n == REG_MAP_INPUT_LEN));
+    CHECK((span != NULL) && (span->channel == 0xFFU));
+    CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_SYS_BASE, REG_MAP_SYS_LEN, &span)
+          == MODBUS_SLAVE_EX_NONE);
+    CHECK((span != NULL) && (span->kind == REG_SPAN_INPUT));
     CHECK((span != NULL) && (span->channel == 0xFFU));
 }
 
@@ -425,9 +445,9 @@ static uint16_t expect_input_word(const float* value,
                                   uint16_t fault_word,
                                   uint16_t addr)
 {
-    if ( addr < 64U ) {
-        uint16_t ch  = (uint16_t)(addr / 8U);
-        uint16_t off = (uint16_t)(addr % 8U);
+    if ( addr < REG_MAP_SYS_BASE ) {
+        uint16_t ch  = (uint16_t)(addr / REG_MAP_CH_IN_STRIDE);
+        uint16_t off = (uint16_t)(addr % REG_MAP_CH_IN_STRIDE);
 
         if ( off == 0U ) {
             return (uint16_t)(float_to_bits(value[ch]) >> 16);
@@ -435,24 +455,16 @@ static uint16_t expect_input_word(const float* value,
         if ( off == 1U ) {
             return (uint16_t)(float_to_bits(value[ch]) & 0xFFFFU);
         }
-        if ( off == 2U ) {
-            return status[ch];
-        }
-        return 0U;
+        return status[ch];
     }
-    if ( addr < 72U ) {
-        uint16_t off = (uint16_t)(addr - 64U);
-
-        if ( off == 0U ) {
-            return (uint16_t)(float_to_bits(cjc_temp) >> 16);
-        }
-        if ( off == 1U ) {
-            return (uint16_t)(float_to_bits(cjc_temp) & 0xFFFFU);
-        }
-        if ( off == 4U ) {
-            return fault_word;
-        }
-        return 0U;
+    if ( addr == REG_MAP_SYS_BASE ) {
+        return (uint16_t)(float_to_bits(cjc_temp) >> 16);
+    }
+    if ( addr == (REG_MAP_SYS_BASE + 1U) ) {
+        return (uint16_t)(float_to_bits(cjc_temp) & 0xFFFFU);
+    }
+    if ( addr == (REG_MAP_SYS_BASE + 2U) ) {
+        return fault_word;
     }
     return 0U;
 }
@@ -463,9 +475,11 @@ static void test_input_layout(void)
     uint16_t status[BOARD_CHANNEL_COUNT];
     float cjc_temp;
     uint16_t fault_word;
-    uint8_t buf[72U * 2U];
+    uint8_t buf[REG_MAP_INPUT_LEN * 2U];
     const reg_span_t* span;
     uint16_t i;
+    uint16_t start;
+    uint16_t count;
 
     for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
         value[i]  = (float)(i + 1U) * 1.5f;
@@ -474,17 +488,12 @@ static void test_input_layout(void)
     cjc_temp   = -12.5f;
     fault_word = 0x000FU;
 
-    /* 每段一次编码：编解码器依据 reg_map_check 为该范围报告的段来派发，
-     * 因此每次调用都停留在一个块内。 */
-    for ( i = 0U; i < 9U; ++i ) {
-        uint16_t base = (uint16_t)(i * 8U);
-
-        CHECK(reg_map_check(REG_SPACE_INPUT, base, 8U, &span)
-              == MODBUS_SLAVE_EX_NONE);
-        reg_map_input_encode(value, status, cjc_temp, fault_word, span,
-                             base, 8U, &buf[2U * base]);
-    }
-    for ( i = 0U; i < 72U; ++i ) {
+    /* 整段一次 reg_map_check + 一次 encode 覆盖全部 27 个地址。 */
+    CHECK(reg_map_check(REG_SPACE_INPUT, 0U, REG_MAP_INPUT_LEN, &span)
+          == MODBUS_SLAVE_EX_NONE);
+    reg_map_input_encode(value, status, cjc_temp, fault_word,
+                         0U, REG_MAP_INPUT_LEN, buf);
+    for ( i = 0U; i < REG_MAP_INPUT_LEN; ++i ) {
         if ( modbus_slave_get_u16(&buf[2U * i])
              != expect_input_word(value, status, cjc_temp, fault_word, i) ) {
             CHECK(0);
@@ -497,41 +506,49 @@ static void test_input_layout(void)
         }
     }
 
-    /* 对照手工拆分字的抽查。 */
+    /* 对照手工拆分字的抽查（通道块 3 寄存器、系统区 24..26）。 */
     CHECK(modbus_slave_get_u16(&buf[0]) == (uint16_t)(float_to_bits(1.5f) >> 16));
     CHECK(modbus_slave_get_u16(&buf[2]) == (uint16_t)(float_to_bits(1.5f) & 0xFFFFU));
-    CHECK(modbus_slave_get_u16(&buf[4]) == 100U);     /* ch1 状态，地址 2 */
-    CHECK(modbus_slave_get_u16(&buf[20]) == 101U);    /* ch2 状态，地址 10 */
-    CHECK(modbus_slave_get_u16(&buf[12]) == 0U);      /* ch1 保留，地址 6 */
-    CHECK(modbus_slave_get_u16(&buf[6U * 2U]) == 0U); /* 保留 */
-    CHECK(modbus_slave_get_u16(&buf[64U * 2U]) == (uint16_t)(float_to_bits(-12.5f) >> 16));
-    CHECK(modbus_slave_get_u16(&buf[65U * 2U]) == (uint16_t)(float_to_bits(-12.5f) & 0xFFFFU));
-    CHECK(modbus_slave_get_u16(&buf[66U * 2U]) == 0U);
-    CHECK(modbus_slave_get_u16(&buf[68U * 2U]) == 0x000FU);
-    CHECK(modbus_slave_get_u16(&buf[69U * 2U]) == 0U);
+    CHECK(modbus_slave_get_u16(&buf[4]) == 100U);        /* ch1 状态，地址 2 */
+    CHECK(modbus_slave_get_u16(&buf[5U * 2U]) == 101U);  /* ch2 状态，地址 5 */
+    CHECK(modbus_slave_get_u16(&buf[23U * 2U]) == 107U); /* ch8 状态，地址 23 */
+    CHECK(modbus_slave_get_u16(&buf[24U * 2U]) == (uint16_t)(float_to_bits(-12.5f) >> 16));
+    CHECK(modbus_slave_get_u16(&buf[25U * 2U]) == (uint16_t)(float_to_bits(-12.5f) & 0xFFFFU));
+    CHECK(modbus_slave_get_u16(&buf[26U * 2U]) == 0x000FU);
 
-    /* 不完整窗口组装出相同的寄存器。 */
-    CHECK(reg_map_check(REG_SPACE_INPUT, 64U, 8U, &span) == MODBUS_SLAVE_EX_NONE);
-    reg_map_input_encode(value, status, cjc_temp, fault_word, span,
-                         64U, 8U, buf);
-    for ( i = 64U; i < 72U; ++i ) {
-        CHECK(modbus_slave_get_u16(&buf[2U * (i - 64U)])
+    /* 全部连续子区间（含跨通道边界、通道到系统区）均须成功且组装一致。 */
+    for ( start = 0U; start < REG_MAP_INPUT_LEN; ++start ) {
+        for ( count = 1U; (uint16_t)(start + count) <= REG_MAP_INPUT_LEN; ++count ) {
+            CHECK(reg_map_check(REG_SPACE_INPUT, start, count, &span)
+                  == MODBUS_SLAVE_EX_NONE);
+        }
+    }
+
+    /* 跨通道边界：ch1 状态 + ch2 测量值高字。 */
+    CHECK(reg_map_check(REG_SPACE_INPUT, 2U, 2U, &span) == MODBUS_SLAVE_EX_NONE);
+    reg_map_input_encode(value, status, cjc_temp, fault_word, 2U, 2U, buf);
+    for ( i = 2U; i < 4U; ++i ) {
+        CHECK(modbus_slave_get_u16(&buf[2U * (i - 2U)])
               == expect_input_word(value, status, cjc_temp, fault_word, i));
     }
 
-    CHECK(reg_map_check(REG_SPACE_INPUT, 10U, 3U, &span) == MODBUS_SLAVE_EX_NONE);
-    reg_map_input_encode(value, status, cjc_temp, fault_word, span,
-                         10U, 3U, buf);
-    for ( i = 10U; i < 13U; ++i ) {
-        CHECK(modbus_slave_get_u16(&buf[2U * (i - 10U)])
+    /* 通道到系统区：ch8 状态 + 冷端温度 + 故障字。 */
+    CHECK(reg_map_check(REG_SPACE_INPUT, 23U, 4U, &span) == MODBUS_SLAVE_EX_NONE);
+    reg_map_input_encode(value, status, cjc_temp, fault_word, 23U, 4U, buf);
+    for ( i = 23U; i < 27U; ++i ) {
+        CHECK(modbus_slave_get_u16(&buf[2U * (i - 23U)])
               == expect_input_word(value, status, cjc_temp, fault_word, i));
     }
 
-    CHECK(reg_map_check(REG_SPACE_INPUT, 63U, 1U, &span) == MODBUS_SLAVE_EX_NONE);
-    reg_map_input_encode(value, status, cjc_temp, fault_word, span,
-                         63U, 1U, buf);
-    CHECK(modbus_slave_get_u16(&buf[0])
-          == expect_input_word(value, status, cjc_temp, fault_word, 63U));
+    /* 系统块独立读取。 */
+    CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_SYS_BASE, REG_MAP_SYS_LEN, &span)
+          == MODBUS_SLAVE_EX_NONE);
+    reg_map_input_encode(value, status, cjc_temp, fault_word,
+                         REG_MAP_SYS_BASE, REG_MAP_SYS_LEN, buf);
+    for ( i = REG_MAP_SYS_BASE; i < REG_MAP_INPUT_LEN; ++i ) {
+        CHECK(modbus_slave_get_u16(&buf[2U * (i - REG_MAP_SYS_BASE)])
+              == expect_input_word(value, status, cjc_temp, fault_word, i));
+    }
 }
 
 /*----------------------------------------------------------------------------*/
@@ -562,7 +579,7 @@ static void test_invalid_measure_nan(void)
 
         CHECK(reg_map_check(REG_SPACE_INPUT, base, REG_MAP_CH_IN_LEN, &span)
               == MODBUS_SLAVE_EX_NONE);
-        reg_map_input_encode(value, status, 0.0f, 0U, span, base,
+        reg_map_input_encode(value, status, 0.0f, 0U, base,
                              REG_MAP_CH_IN_LEN, buf);
         CHECK(modbus_slave_get_u16(&buf[0]) == 0x7FC0U);
         CHECK(modbus_slave_get_u16(&buf[2]) == 0x0000U);

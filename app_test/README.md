@@ -94,7 +94,7 @@ breakwin 0
 ch0: BREAK_WINDOW_SIG: measuring -> detecting
 ```
 
-断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao      ch0: fault entered: tc_break`、`I/channel_ao      ch0: fault cleared: tc_break`），不会在每个采样拍重复打印。退出：
+对 TC/PT100 通道，若检查确认断线，通道留在 `detecting` 并每 1 s 重检（不采样、不 disable；`breakwin` 可手动触发新一轮重检），恢复健康后才经 `disable` 回 `settling`→`measuring`。断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao      ch0: fault entered: tc_break`、`I/channel_ao      ch0: fault cleared: tc_break`），不会在每个采样拍或每次同状态重检重复打印。退出：
 
 ```text
 exit
@@ -113,11 +113,11 @@ exit channel_ao_test
 | `cjc <temp_c> <valid>` | 发布 `CJC_SIG` |
 | `applied <ch> <0\|1>` | 发布 `CFG_APPLIED_SIG`（`0`=运行期降级清记账，`1`=配置已接受） |
 | `dump <ch>` | 通过从站核心的保持寄存器回调读回并解码该通道配置块 |
-| `input <ch>` | 通过从站核心的输入寄存器回调读回该通道测量值（+0..+1）与状态码（+2），打印解码值、float32 位型与状态；本上下文只启动 AoModbus，可靠观察镜像构造初值（`status=1` + `0x7FC00000`）及手工 `measure` 注入后的镜像/寄存器透传，不产生真实 AoChannel 故障事件 |
-| `status` | 打印 `db_ok`、`commit_failed`、从站地址与输入寄存器 68 的设备故障字 |
+| `input <ch>` | 通过从站核心的输入寄存器回调按新布局读回该通道 3 个寄存器（基址 = `ch*3`，+0..+1 测量值、+2 状态码），打印解码值、float32 位型与状态；本上下文只启动 AoModbus，可靠观察镜像构造初值（`status=1` + `0x7FC00000`）及手工 `measure` 注入后的镜像/寄存器透传，不产生真实 AoChannel 故障事件 |
+| `status` | 打印 `db_ok`、`commit_failed`、从站地址与输入寄存器 26 的设备故障字 |
 | `writetest` | 执行配置写→读回用例并恢复测试前配置 |
 
-`measure` 发布的事件由 AoModbus 异步处理，而 `app_test` 菜单优先级高于 AoModbus；不要在同一批粘贴里紧跟 `measure` 执行 `input`，应逐行等待上一条返回（看到 `sig=MEASURE_SIG @ serving` 轨迹）后再执行 `input`，否则可能读到旧镜像。真实通道故障的发布值（状态非 0 ⇔ NaN `0x7FC00000`）需在完整应用固件上注入真实故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态寄存器验证。
+`measure` 发布的事件由 AoModbus 异步处理，而 `app_test` 菜单优先级高于 AoModbus；不要在同一批粘贴里紧跟 `measure` 执行 `input`，应逐行等待上一条返回（看到 `sig=MEASURE_SIG @ serving` 轨迹）后再执行 `input`，否则可能读到旧镜像。真实通道故障的发布值（状态非 0 ⇔ NaN `0x7FC00000`）需在完整应用固件上注入真实故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态寄存器验证。输入区已紧凑为 0..26（CHn 基址 = `3*(n-1)`、冷端 24..25、故障字 26），`mbpoll` 可用一条 FC04 起始 0、数量 27 读完全部输入寄存器；`input <ch>` 只读单通道 3 个寄存器。
 
 `writetest` 的验证项（上板写语义守护）：
 

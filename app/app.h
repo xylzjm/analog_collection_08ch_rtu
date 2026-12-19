@@ -147,12 +147,12 @@ typedef enum {
     CJC_SIG,                     /**< {temp_c, valid}：冷端心跳。 */
     SAMPLE_SIG,                  /**< 采样节拍（时间事件）。 */
     SETTLE_SIG,                  /**< 稳定/检查期限（时间事件）。 */
-    BREAK_WINDOW_SIG,            /**< 3 s 断线窗口（时间事件）。 */
+    BREAK_WINDOW_SIG,            /**< 断线窗口/重检（时间事件）。 */
     TICK_SIG,                    /**< 冷端 1 Hz 节拍（时间事件）。 */
     FRAME_SIG,                   /**< 捕获到 Modbus 帧（静态）。 */
     TX_DONE_SIG,                 /**< Modbus 应答已发送（静态）。 */
     TX_TIMEOUT_SIG,              /**< Modbus TX 看门狗触发（静态）。 */
-    DETECT_ABORT_SIG,            /**< 断线检测进入失败自投（静态）。 */
+    DETECT_ABORT_SIG,            /**< 断线检测启动失败自投（静态）。 */
     MAX_SIG                      /**< 信号总数（psInit 上界）。 */
 } app_signal_t;
 

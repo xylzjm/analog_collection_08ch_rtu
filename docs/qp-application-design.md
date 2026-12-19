@@ -14,7 +14,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、3 s 切换、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
+| 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、正常测量期 3 s 检查、确认断线后锁存检测态并 1 s 重检、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
 | 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM），armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
 | 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 4 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
 
@@ -66,7 +66,7 @@
 | 类别 | 要求 |
 | --- | --- |
 | 外部输入 | Modbus RTU 帧（9600 8N1，USART1 ISR）；TMP75 温度（软 I2C）；8 通道 SIG24131 采样（SPI1） |
-| 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s + 切换空窗（稳定规则：每相建立 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2；`enable`→`check` PENDING 循环→`disable` 三步非阻塞契约；TC/PT100 检测相统一固定 100 Hz，PT100 每相 settle=20 ms、检测相窗口恒约 40 ms（P/N 两相各 20 ms），TC 检测相等待 150 ms（GAIN_16 下约 73 ms 即饱和，150 ms 为实测收紧后的保守值）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测到首个测量值 PT100 = 40 ms + 通道 settle、TC = 150 ms + 通道 settle（通道 100 Hz 时 60/170 ms，默认 10 Hz 时 240/350 ms））；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
+| 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s（正常测量期）+ 切换空窗，确认断线后锁存 Detecting 并每 1 s 重检（不采样、不 disable）；稳定规则：每相建立 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2；`enable`→`check` PENDING 循环→`disable` 三步非阻塞契约（健康或检查错误路径）；TC/PT100 检测相统一固定 100 Hz，PT100 每相 settle=20 ms、检测相窗口恒约 40 ms（P/N 两相各 20 ms），TC 检测相等待 150 ms（GAIN_16 下约 73 ms 即饱和，150 ms 为实测收紧后的保守值）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测（或重检恢复）到首个测量值 PT100 = 40 ms + 通道 settle、TC = 150 ms + 通道 settle（通道 100 Hz 时 60/170 ms，默认 10 Hz 时 240/350 ms））；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
 | 最坏突发 | 启动 ≤8×`CONFIG_SET_SIG`；写帧限单通道块（1 帧 1 条配置事件）；测量发布 8×100 Hz = 800 事件/s |
 | 最长 RTC | 通道采样步 ≤ 1 ms；冷端步 ≤ 3 ms；Modbus 读帧 ≤ 0.5 ms；写帧（含同步固化）≤ 30 ms |
 | RAM 预算 | 新增 ≈ 5.2~5.7 KB，目标总占用 ≤ 10/16 KB |
@@ -107,17 +107,20 @@
 | `CONFIG_SET_SIG` | `{ch, cfg}`（`ch` **0 基**，与镜像/KV/寄存器块同基） | `AoModbus`（启动加载 / 写帧提交成功）→ 8×`AoChannel` | 发布—订阅 | 动态 池B | 仅提交成功后发布；接收者按 `ch` 过滤；命中→改配隔离（channel_ao.md §6） | 启动 ≤8；写帧 1 |
 | `APPLY_SIG` | 无 | `applyEvt` 自投（静态，8 通道共用） | 自投 FIFO | 静态 | 仅 Unconfigured 响应：`configure(pending)`→先检后测重入 | 每次改配 1 |
 | `CFG_APPLIED_SIG` | `{ch, applied}` | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | apply 成功发布 `applied=1`，AoModbus 记 `config.applied[ch]=1`；运行期断线检测写失败降级发布 `applied=0` 清记账；configure 失败不发布（状态 7 + 同值重写重试） | 每次改配成功 1 / 降级 1 |
-| `MEASURE_SIG` | `{ch, value, status}`（status 为 `ch_status_t`） | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | `status == 0` 时 value = 滤波后工程值；`status != 0`（1..8）时 value = 规范静默 NaN（float32 位型 `0x7FC00000`，channel_ao.md §5）；只保留最新，镜像覆盖写 | 8×100 Hz = 800/s |
+| `MEASURE_SIG` | `{ch, value, status}`（status 为 `ch_status_t`） | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | `status == 0` 时 value = 滤波后工程值；`status != 0`（1..8）时 value = 规范静默 NaN（float32 位型 `0x7FC00000`，channel_ao.md §5）；每次采样一条，断线检查 OK 且故障时首次揭示与锁存期每 1 s 重检完成各发布一条，恢复 0 随首个测量值；只保留最新，镜像覆盖写 | 8×100 Hz = 800/s（正常测量期） |
 | `CJC_SIG` | `{temp_c, valid}` | `AoColdJunction` → 8×`AoChannel`、`AoModbus` | 发布—订阅 | 动态 池A | 心跳 1 Hz，通道缓存最近一条 | 1 Hz + 启动 1 |
 | `SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG` | 无参 | 各 AO 时间事件自投 | 自投 FIFO | 静态 `QTimeEvt` | 迟到事件经改配隔离落 Unconfigured（channel_ao.md §6） | 见各 AO 文档 |
-| `DETECT_ABORT_SIG` | 无参 | `AoChannel` Detecting entry 失败自投 | 自投 FIFO | 静态 | 仅 Detecting 响应→Unconfigured（运行期写失败降级，channel_ao.md §4） | 失败时 1 |
+| `DETECT_ABORT_SIG` | 无参 | `AoChannel` Detecting entry/1 s 重检 enable 失败自投 | 自投 FIFO | 静态 | 仅 Detecting 响应→Unconfigured（运行期写失败降级，channel_ao.md §4） | 失败时 1 |
 
 断线检测的三步非阻塞契约（`analog_input.h`）：`enable_break_detection(&delay)`
 返回建立延迟 → 到期后反复调用 `check_wire_break(&wire, &wait)`：返回
 `ANALOG_INPUT_PENDING` 表示只推进了一相（等 `wait` 再调），返回 `ANALOG_INPUT_OK`
 时 `wire` 为最终结果且 `wait=0`（TC 一次 OK；PT100 P 相后返回 PENDING，N 相后
 OK）→ `disable_break_detection(&delay)` 写回测量并返回测量建立延迟。AoChannel 在
-Detecting 内以 `te_settle` 驱动该循环（channel_ao.md §4）。
+Detecting 内以 `te_settle` 驱动该循环（channel_ao.md §4）。检查确认断线时 AoChannel
+不调用 disable，留在 Detecting 并以 `te_break` 单次 1 s（`CHANNEL_AO_BREAK_RETRY_MS`）
+触发重检：`BREAK_WINDOW_SIG` 再次调用 `enable_break_detection` 开始新一轮（板级实现
+将 PT100 重置回 P 相、TC 重写检测配置）。
 
 动态事件由生产者 `Q_NEW` 填完字段再移交，发布后不得再访问；无订阅者时框架回收。
 动态事件只三类（池A：MEASURE/CFG_APPLIED/CJC；池B：CONFIG_SET），池容量定义在
@@ -168,8 +171,8 @@ KV 键 `cfg/ch0`..`cfg/ch7`（值 = `ch_config_t` 本体）、`dev/addr`（值 =
 | 时间事件 | 所有者 | 一次性/周期 | arm 时点 | 迟到防护 |
 | --- | --- | --- | --- | --- |
 | `te_sample` | AoChannel[ch] | 周期（tick=ceil(1e6/mHz)） | Measuring entry | 信号仅 Measuring 处理 |
-| `te_settle` | AoChannel[ch] | one-shot | Detecting/Settling entry；Detecting 处理 `SETTLE_SIG` 且 `check_wire_break` 返回 `ANALOG_INPUT_PENDING` 时续 arm（`channel_ao.c` 约 505-508 行） | 改配隔离（channel_ao.md §6） |
-| `te_break` | AoChannel[ch] | 周期 3000 ms | Measuring entry（可检测型） | 同 `te_sample` |
+| `te_settle` | AoChannel[ch] | one-shot | Detecting/Settling entry；Detecting 处理 `SETTLE_SIG` 且 `check_wire_break` 返回 `ANALOG_INPUT_PENDING` 时续 arm；Detecting 处理 `BREAK_WINDOW_SIG` 重检 enable 后 arm | 改配隔离（channel_ao.md §6） |
+| `te_break` | AoChannel[ch] | Measuring 周期 3000 ms / Detecting 锁存故障时 one-shot 1000 ms | Measuring entry（可检测型）；Detecting 检查 OK 且 wire!=NORMAL 时 | 同 `te_sample` |
 | `te_tick` | AoColdJunction | 周期 1000 ms | Starting entry | 无切换场景 |
 
 tick 分辨率 1 ms；0 延迟至少 arm 1 拍；非整毫秒周期向上取整（§5）。定时器迟到事件

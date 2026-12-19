@@ -427,11 +427,10 @@ static modbus_slave_exception_t input(void* ctx,
                                       uint8_t* buffer,
                                       modbus_slave_register_mode_t mode)
 {
-    modbus_ao_t* me        = (modbus_ao_t*)ctx;
-    const reg_span_t* span = NULL;
+    modbus_ao_t* me = (modbus_ao_t*)ctx;
     modbus_slave_exception_t ex;
 
-    ex = reg_map_check(REG_SPACE_INPUT, start, count, &span);
+    ex = reg_map_check(REG_SPACE_INPUT, start, count, NULL);
     if ( ex != MODBUS_SLAVE_EX_NONE ) {
         return ex;
     }
@@ -441,7 +440,7 @@ static modbus_slave_exception_t input(void* ctx,
 
     reg_map_input_encode(me->telemetry.value, me->telemetry.status,
                          me->telemetry.cjc_temp, fault_word(me),
-                         span, start, count, buffer);
+                         start, count, buffer);
     return MODBUS_SLAVE_EX_NONE;
 }
 

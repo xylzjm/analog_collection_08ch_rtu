@@ -11,8 +11,8 @@
 /*
  * 唯一的寄存器映射。分段顺序遵循 reg_space_t，因此没有跨度的空间（线圈、
  * 离散输入）直接由表本身给出“未映射”。保持寄存器：8 个通道配置块，位于
- * 16n，外加设备寄存器 128。输入寄存器：8 个通道遥测块，位于 8n，外加
- * 系统块 64。通道行由 board_config.h 中的板级位置列表派生。
+ * 16n，外加设备寄存器 128。输入寄存器：单跨度紧凑布局 0..26（通道块 3n、
+ * 冷端/故障字 24..26）。保持通道行由 board_config.h 中的板级位置列表派生。
  */
 /** @brief 不属于任何通道的跨度的通道字段。 */
 #define SPAN_NO_CHANNEL 0xFFU
@@ -27,17 +27,14 @@ static const reg_span_t spans[] = {
     BOARD_POSITIONS(X)
 #undef X
         {REG_SPACE_HOLDING, REG_MAP_DEV_BASE, 1U, REG_SPAN_DEV, SPAN_NO_CHANNEL},
-#define X(pos)                                                  \
-    {REG_SPACE_INPUT, (uint16_t)((pos) * REG_MAP_CH_IN_STRIDE), \
-     REG_MAP_CH_IN_LEN, REG_SPAN_CH_IN, (uint8_t)(pos)},
-    BOARD_POSITIONS(X)
-#undef X
-        {REG_SPACE_INPUT, REG_MAP_SYS_BASE, REG_MAP_CH_IN_LEN, REG_SPAN_SYS, SPAN_NO_CHANNEL},
+    {REG_SPACE_INPUT, 0U, REG_MAP_INPUT_LEN, REG_SPAN_INPUT, SPAN_NO_CHANNEL},
 };
 
-/* 编译期守卫：每个板级位置两行，再加两行设备行。 */
+/* 编译期守卫：每个板级位置一行，再加设备行与输入区行。 */
 Q_ASSERT_STATIC((sizeof(spans) / sizeof(spans[0]))
-                == (2U * BOARD_POSITION_COUNT + 2U));
+                == (BOARD_POSITION_COUNT + 2U));
+Q_ASSERT_STATIC(REG_MAP_SYS_BASE == (BOARD_POSITION_COUNT * REG_MAP_CH_IN_STRIDE));
+Q_ASSERT_STATIC(REG_MAP_INPUT_LEN == (REG_MAP_SYS_BASE + REG_MAP_SYS_LEN));
 
 /**
  * @brief 把一个大端 float32 写成两个寄存器（高字在前）。
@@ -94,9 +91,21 @@ static const reg_span_t* reg_map_find(reg_space_t space,
         }
         /* 未装配的通道位置不属于映射：表描述的是 8 位置板级布局，由 SKU
          * 装配情况过滤。 */
-        if ( ((span->kind == REG_SPAN_CH_CFG) || (span->kind == REG_SPAN_CH_IN))
+        if ( (span->kind == REG_SPAN_CH_CFG)
              && (span->channel >= BOARD_CHANNEL_COUNT) ) {
             continue;
+        }
+        if ( span->kind == REG_SPAN_INPUT ) {
+            /* 输入区单跨度：少通道 SKU 的未装配通道区间不属于映射，系统区
+             * 24..26 固定有效。 */
+            uint32_t ch_end = (uint32_t)BOARD_CHANNEL_COUNT
+                              * (uint32_t)REG_MAP_CH_IN_STRIDE;
+
+            if ( (ch_end < (uint32_t)REG_MAP_SYS_BASE)
+                 && ((uint32_t)start < (uint32_t)REG_MAP_SYS_BASE)
+                 && (end > ch_end) ) {
+                return NULL;
+            }
         }
         if ( ((uint32_t)span->base <= (uint32_t)start)
              && (end <= ((uint32_t)span->base + (uint32_t)span->n)) ) {
@@ -226,7 +235,6 @@ void reg_map_input_encode(const float* value,
                           const uint16_t* status,
                           float cjc_temp,
                           uint16_t fault_word,
-                          const reg_span_t* span,
                           uint16_t start,
                           uint16_t count,
                           uint8_t* buf)
@@ -234,31 +242,28 @@ void reg_map_input_encode(const float* value,
     uint16_t i;
 
     for ( i = 0U; i < count; ++i ) {
-        uint16_t off  = (uint16_t)(start + i - span->base);
-        uint16_t word = 0U;
+        uint16_t addr = (uint16_t)(start + i);
+        uint16_t word;
 
-        if ( span->kind == REG_SPAN_CH_IN ) {
+        if ( addr < REG_MAP_SYS_BASE ) {
+            uint16_t ch  = (uint16_t)(addr / REG_MAP_CH_IN_STRIDE);
+            uint16_t off = (uint16_t)(addr % REG_MAP_CH_IN_STRIDE);
+
             if ( off == 0U ) {
-                word = float_word(value[span->channel], 0U);
+                word = float_word(value[ch], 0U);
             } else if ( off == 1U ) {
-                word = float_word(value[span->channel], 1U);
-            } else if ( off == 2U ) {
-                word = status[span->channel];
+                word = float_word(value[ch], 1U);
             } else {
-                word = 0U; /* 保留 */
+                word = status[ch];
             }
-        } else if ( span->kind == REG_SPAN_SYS ) {
-            if ( off == 0U ) {
-                word = float_word(cjc_temp, 0U);
-            } else if ( off == 1U ) {
-                word = float_word(cjc_temp, 1U);
-            } else if ( off == 4U ) {
-                word = fault_word;
-            } else {
-                word = 0U; /* 保留 */
-            }
+        } else if ( addr == REG_MAP_SYS_BASE ) {
+            word = float_word(cjc_temp, 0U);
+        } else if ( addr == (REG_MAP_SYS_BASE + 1U) ) {
+            word = float_word(cjc_temp, 1U);
+        } else if ( addr == (REG_MAP_SYS_BASE + 2U) ) {
+            word = fault_word;
         } else {
-            word = 0U; /* 防御：保持寄存器种类不会进入本编解码 */
+            word = 0U; /* 防御：越界地址不会来自 reg_map_check() */
         }
         modbus_slave_put_u16(&buf[2U * i], word);
     }
