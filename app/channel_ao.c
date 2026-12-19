@@ -530,16 +530,14 @@ static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e)
             uint32_t delay                = 0U;
             analog_input_status_t st;
             analog_input_status_t disable_st;
+            bool leave_detecting = false;
 
             st = analog_input_check_wire_break(me->input, &ws, &wait);
             if ( st == ANALOG_INPUT_PENDING ) {
                 /* PENDING：等 wait 后留在本态再查。 */
                 QTimeEvt_armX(&me->te_settle, (wait != 0U) ? wait : 1U, 0U);
                 status = Q_HANDLED();
-                break;
-            }
-
-            if ( st == ANALOG_INPUT_OK ) {
+            } else if ( st == ANALOG_INPUT_OK ) {
                 uint16_t code;
 
                 me->wire = (uint8_t)ws;
@@ -548,26 +546,30 @@ static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e)
                     /* 断线锁存：发布 NaN+故障码，转 Broken 等 1 s 重检。 */
                     publish(me, 0.0f, code);
                     status = Q_TRAN(&channel_ao_broken);
-                    break;
+                } else {
+                    /* 完好：状态 0 随首个测量值一起上报。 */
+                    leave_detecting = true;
                 }
-                /* 完好：状态 0 随首个测量值一起上报。 */
             } else {
                 /* 检查错误不是断线结论：清旧锁存，避免 Settling 采样沿用。 */
                 me->wire = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
                 publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+                leave_detecting = true;
             }
 
-            disable_st = analog_input_disable_break_detection(me->input, &delay);
-            if ( disable_st != ANALOG_INPUT_OK ) {
-                if ( st == ANALOG_INPUT_OK ) {
-                    publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+            if ( leave_detecting ) {
+                disable_st = analog_input_disable_break_detection(me->input, &delay);
+                if ( disable_st != ANALOG_INPUT_OK ) {
+                    if ( st == ANALOG_INPUT_OK ) {
+                        publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+                    }
+                    publish_applied(me, 0U);
+                    status = Q_TRAN(&channel_ao_unconfigured);
+                } else {
+                    me->settle_ms = delay;
+                    status        = Q_TRAN(&channel_ao_settling);
                 }
-                publish_applied(me, 0U);
-                status = Q_TRAN(&channel_ao_unconfigured);
-                break;
             }
-            me->settle_ms = delay;
-            status        = Q_TRAN(&channel_ao_settling);
             break;
         }
         default: {

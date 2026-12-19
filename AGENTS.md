@@ -211,6 +211,8 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   `ms-vscode.cpptools-1.35.6-win32-x64` 下的 `LLVM/bin/clang-format.exe`）。
 - 由于 `ColumnLimit: 0` 不会自动折行，执行格式化之前必须手工把过长的行断开
   （按显示宽度约 100 列）。
+- 状态 handler 的 switch case 采用单出口风格：分支内只赋 `status`，不在 if 分支
+  early break/return，末尾统一 break（与 QP/QM 示例同形）。
 - 格式化范围是 `app/`、`board/inc`、`board/src`、`board/ports` 与 `tests/`；
   豁免 `board/ports/qp/`（QP 上游风格，不纳入 clang-format）；
   `board/vendor_wk/`、`RTE_Components.h` 等生成文件保持原样。
