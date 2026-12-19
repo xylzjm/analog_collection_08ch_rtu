@@ -667,11 +667,11 @@ void modbus_ao_ctor(modbus_ao_t* me,
     me->diag.hb_ctr         = 0U;
 
     for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
-        /* 在首条 MEASURE_SIG 之前，通道上报“未配置”。 */
+        /* 在首条 MEASURE_SIG 之前，通道上报“未配置”，值为规范 NaN。 */
         memset(&me->config.cfg[ch], 0, sizeof(me->config.cfg[ch]));
         me->config.cfg_ok[ch]    = 0U;
         me->config.applied[ch]   = 0U;
-        me->telemetry.value[ch]  = 0.0f;
+        me->telemetry.value[ch]  = ch_measure_nan();
         me->telemetry.status[ch] = (uint16_t)CH_STATUS_UNCONFIGURED;
     }
 

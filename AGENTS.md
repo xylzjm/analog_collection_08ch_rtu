@@ -42,8 +42,9 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   `defineList`）中定义 `BOARD_CHANNEL_COUNT=N`（1..8）；未定义时默认
   全部板位，范围由 `board/inc/board_config.h` 校验。该宏是“已装配通道数”的
   唯一名字，板级与应用代码共用。当前 `prod`/`board_test` target 的 define 列表只
-  设置了 `AT32F421C8T7`，`app_test` 另加 `APP_TEST` 与 `QACTIVE_CAN_STOP`；三个
-  target 均未定义 `BOARD_CHANNEL_COUNT`，所以默认都是全部 8 个位置。未焊接的位置返回
+  设置了 `AT32F421C8T7`，`app_test` 另加 `APP_TEST`；`QACTIVE_CAN_STOP` 由
+  `board/ports/qp/qp_config.h` 无条件定义（对所有 target 生效）。三个 target 均未
+  定义 `BOARD_CHANNEL_COUNT`，所以默认都是全部 8 个位置。未焊接的位置返回
   EX 02（ILLEGAL_DATA_ADDRESS）；KV 键保持
   8 位置布局。宿主纯逻辑测试不覆盖 SKU 变体；验证变体要编译对应固件 target 并在
   目标板上检查未焊接地址。

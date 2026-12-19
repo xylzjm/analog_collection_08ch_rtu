@@ -172,7 +172,7 @@ static void log_status_transition(channel_ao_t* me, uint16_t status)
 }
 
 /**
- * @brief 发布一条 MEASURE_SIG 事件（故障码时值为冻结值）。
+ * @brief 发布一条 MEASURE_SIG 事件（status 非 0 时值置规范 NaN）。
  */
 static void publish(channel_ao_t* me, float value, uint16_t status)
 {
@@ -182,7 +182,7 @@ static void publish(channel_ao_t* me, float value, uint16_t status)
     evt = Q_NEW(measure_evt_t, MEASURE_SIG);
 
     evt->ch     = me->ch;
-    evt->value  = value;
+    evt->value  = (status == (uint16_t)CH_STATUS_OK) ? value : ch_measure_nan();
     evt->status = status;
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }
@@ -212,25 +212,24 @@ static void do_sample(channel_ao_t* me)
     float value;
 
     if ( me->wire != (uint8_t)ANALOG_INPUT_WIRE_NORMAL ) {
-        /* 值冻结，断线判定维持到下一次检查。 */
-        publish(me, me->last_value,
-                wire_status_code(me->cfg.type, me->wire));
+        /* 断线判定维持到下一次检查；发布口按状态置 NaN。 */
+        publish(me, 0.0f, wire_status_code(me->cfg.type, me->wire));
         return;
     }
 
     st = analog_input_read_sample(me->input, &code);
     if ( st != ANALOG_INPUT_OK ) {
-        publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
+        publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
         return;
     }
 
     if ( (me->cfg.type == (uint8_t)CH_TYPE_TC) && (me->cjc_valid == 0U) ) {
-        publish(me, me->last_value, (uint16_t)CH_STATUS_NO_CJC);
+        publish(me, 0.0f, (uint16_t)CH_STATUS_NO_CJC);
         return;
     }
 
     /* 三道前置检查全过的样点才进窗；convert 失败的样点已进窗（超量程
-     * 恢复更快），故障早退分支与冻结值永不进窗。 */
+     * 恢复更快），故障早退分支永不进窗。 */
     code = channel_filter_push(&me->filt, code);
 
     ctx.cold_junction = me->cjc_temp;
@@ -240,11 +239,10 @@ static void do_sample(channel_ao_t* me)
     ctx.offset        = me->cfg.offset;
 
     if ( analog_input_convert(me->input, code, &ctx, &value) != ANALOG_INPUT_OK ) {
-        publish(me, me->last_value, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+        publish(me, 0.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
         return;
     }
 
-    me->last_value = value;
     publish(me, value, (uint16_t)CH_STATUS_OK);
 }
 
@@ -274,7 +272,7 @@ static bool apply_pending(channel_ao_t* me)
                    (unsigned)me->ch, (unsigned)me->pending.type,
                    (unsigned)me->pending.tc_type,
                    (unsigned)me->pending.rate_code, (int)st);
-        publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
+        publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
         return false;
     }
 
@@ -311,7 +309,6 @@ void channel_ao_ctor(channel_ao_t* me,
     me->ch = ch;
     Q_ASSERT(ch < BOARD_CHANNEL_COUNT);
     me->cjc_temp     = 0.0f;
-    me->last_value   = 0.0f;
     me->settle_ms    = 0U;
     me->cjc_valid    = 0U;
     me->wire         = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
@@ -459,7 +456,7 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
 }
 
 /**
- * @brief Detecting：硬件处于断线检测模式，值冻结。
+ * @brief Detecting：硬件处于断线检测模式，不更新测量值。
  */
 static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
 {
@@ -473,7 +470,7 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
             /* 此处不发布断线结果：断线在检查完成时才揭示。 */
             st = analog_input_enable_break_detection(me->input, &delay);
             if ( st != ANALOG_INPUT_OK ) {
-                publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
+                publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
                 publish_applied(me, 0U);
                 QACTIVE_POST(Q_ACTIVE_UPCAST(me), &detectAbortEvt,
                              Q_ACTIVE_UPCAST(me));
@@ -515,20 +512,19 @@ static QState channel_ao_detecting(channel_ao_t* const me, QEvt const* const e)
                 me->wire = (uint8_t)ws;
                 code     = wire_status_code(me->cfg.type, me->wire);
                 if ( code != (uint16_t)CH_STATUS_OK ) {
-                    /* 断线在检查完成的瞬间揭示。 */
-                    publish(me, me->last_value, code);
+                    /* 断线在检查完成的瞬间揭示；发布口按状态置 NaN。 */
+                    publish(me, 0.0f, code);
                 }
                 /* 完好：状态 0 随首个测量值一起上报。 */
             } else {
                 /* 检查失败：上报，本轮放弃。 */
-                publish(me, me->last_value, (uint16_t)CH_STATUS_HW_ERROR);
+                publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
             }
 
             disable_st = analog_input_disable_break_detection(me->input, &delay);
             if ( disable_st != ANALOG_INPUT_OK ) {
                 if ( st == ANALOG_INPUT_OK ) {
-                    publish(me, me->last_value,
-                            (uint16_t)CH_STATUS_HW_ERROR);
+                    publish(me, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
                 }
                 publish_applied(me, 0U);
                 status = Q_TRAN(&channel_ao_unconfigured);

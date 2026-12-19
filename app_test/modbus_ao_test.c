@@ -104,6 +104,36 @@ static void dump_channel(uint8_t ch)
     (void)SEGGER_RTT_printf(0U, "\r\n");
 }
 
+static void input_channel(uint8_t ch)
+{
+    const modbus_slave_callbacks_t* cb;
+    uint16_t base = (uint16_t)(ch * REG_MAP_CH_IN_STRIDE);
+    uint8_t reg[3U * 2U];
+    uint16_t hi;
+    uint16_t lo;
+    uint16_t status;
+    uint32_t bits;
+    float value;
+
+    cb = &modbus_slave_board_get()->callbacks;
+    if ( cb->input_registers(cb->ctx, base, 3U, reg,
+                             MODBUS_SLAVE_REG_READ)
+         != MODBUS_SLAVE_EX_NONE ) {
+        (void)SEGGER_RTT_printf(0U, "ch%u input read failed\r\n",
+                                (unsigned)ch);
+        return;
+    }
+    hi     = modbus_slave_get_u16(&reg[0]);
+    lo     = modbus_slave_get_u16(&reg[2]);
+    status = modbus_slave_get_u16(&reg[4]);
+    bits   = ((uint32_t)hi << 16) | (uint32_t)lo;
+    memcpy(&value, &bits, sizeof(value));
+    (void)SEGGER_RTT_printf(0U, "ch%u in: value=", (unsigned)ch);
+    app_test_fixed3_print(value);
+    (void)SEGGER_RTT_printf(0U, " bits=0x%04X%04X status=%u\r\n",
+                            (unsigned)hi, (unsigned)lo, (unsigned)status);
+}
+
 static void writetest_exec(void)
 {
     uint8_t baseline[REG_MAP_CH_CFG_LEN * 2U];
@@ -347,6 +377,8 @@ void modbus_ao_test_help(void)
         0U, "  applied <ch> <0|1>    publish CFG_APPLIED_SIG\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  dump <ch>             read/print channel config\r\n");
+    (void)SEGGER_RTT_printf(
+        0U, "  input <ch>            read/print channel input registers\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  status                print AO/storage status\r\n");
     (void)SEGGER_RTT_printf(
@@ -373,6 +405,17 @@ void modbus_ao_test_exec(char* tok[], uint8_t argc)
             return;
         }
         dump_channel((uint8_t)ch);
+        return;
+    }
+    if ( app_test_str_eq(tok[0], "input") != 0U ) {
+        uint32_t ch;
+
+        if ( (argc != 2U) || (app_test_u32_parse(tok[1], &ch) == 0U)
+             || (ch >= BOARD_CHANNEL_COUNT) ) {
+            app_test_error_print();
+            return;
+        }
+        input_channel((uint8_t)ch);
         return;
     }
     if ( app_test_str_eq(tok[0], "status") != 0U ) {

@@ -40,7 +40,7 @@ channel_ao_test              进入 channel_ao_test（零通道启动）
 4. 调用 `QActive_stop()`：退订全部信号、清 readySet 位、从活动对象注册表注销并失效状态；
 5. 用 `QEQueue_init()` 重置队列存储，确保下一个被测 AO 不受残留污染。
 
-QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和注销，**不撤防时间事件、也不清空事件队列**；因此上面前三步由 app_test 显式完成。QV 端口本身未提供 `QACTIVE_CAN_STOP` 下的 `QActive_stop()` 实现，`board/ports/qp/qv_port.c` 在 `#ifdef QACTIVE_CAN_STOP` 下补齐了与原厂 QV 端口一致的实现（仅 app_test 预定义该宏，生产固件不编译）。上板 stop 清理语义实测待做（bring-up 观察项）。
+QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和注销，**不撤防时间事件、也不清空事件队列**；因此上面前三步由 app_test 显式完成。`board/ports/qp/qp_config.h` 无条件定义 `QACTIVE_CAN_STOP`（对所有 target 生效），`board/ports/qp/qv_port.c` 在该宏下补齐了与原厂 QV 端口一致的 `QActive_stop()` 实现；生产固件无正常停止路径，不调用停止 API。上板 stop 清理语义实测待做（bring-up 观察项）。
 
 ## channel_ao_test —— 逐通道 AoChannel
 
@@ -57,6 +57,8 @@ QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和�
 | `status <ch>` | 打印该通道当前状态名、故障状态字与生效配置类型/速率 |
 
 `config` 生成的事件负载遵循 `ch_config_t` 归一化契约：非 TC 类型的 `tc_type` 置 `CH_TC_TYPE_NONE`，非线性类型的 `linear_min/max` 清零。
+
+`channel_ao_test` 的 L2 轨迹只打印状态迁移与信号名，不打印 `MEASURE_SIG.value`；真实通道故障发布的规范 NaN 需由完整应用固件注入真实故障后用 `mbpoll` FC04 读输入寄存器验证，本上下文不能断言发布值。
 
 测试步骤与预期输出（以 0-10 V 线性通道为例，避免依赖传感器断线硬件状态）：
 
@@ -107,12 +109,15 @@ exit channel_ao_test
 | 子命令 | 作用 |
 | --- | --- |
 | `frame` / `txdone` / `txtimeout` | 向 AoModbus 投递静态事件 `FRAME_SIG` / `TX_DONE_SIG` / `TX_TIMEOUT_SIG` |
-| `measure <ch> <value> <status>` | 发布 `MEASURE_SIG`（池 A，字段与 AoChannel 发出的完全一致） |
+| `measure <ch> <value> <status>` | 发布原始 `MEASURE_SIG`（池 A）；不做规范化：`status != 0` 时不会自动把 `value` 改成 NaN（真实 AoChannel 输出才满足“状态非 0 ⇔ value 为规范 NaN `0x7FC00000`”契约）；浮点解析不支持 `nan` 字符串 |
 | `cjc <temp_c> <valid>` | 发布 `CJC_SIG` |
 | `applied <ch> <0\|1>` | 发布 `CFG_APPLIED_SIG`（`0`=运行期降级清记账，`1`=配置已接受） |
 | `dump <ch>` | 通过从站核心的保持寄存器回调读回并解码该通道配置块 |
+| `input <ch>` | 通过从站核心的输入寄存器回调读回该通道测量值（+0..+1）与状态码（+2），打印解码值、float32 位型与状态；本上下文只启动 AoModbus，可靠观察镜像构造初值（`status=1` + `0x7FC00000`）及手工 `measure` 注入后的镜像/寄存器透传，不产生真实 AoChannel 故障事件 |
 | `status` | 打印 `db_ok`、`commit_failed`、从站地址与输入寄存器 68 的设备故障字 |
 | `writetest` | 执行配置写→读回用例并恢复测试前配置 |
+
+`measure` 发布的事件由 AoModbus 异步处理，而 `app_test` 菜单优先级高于 AoModbus；不要在同一批粘贴里紧跟 `measure` 执行 `input`，应逐行等待上一条返回（看到 `sig=MEASURE_SIG @ serving` 轨迹）后再执行 `input`，否则可能读到旧镜像。真实通道故障的发布值（状态非 0 ⇔ NaN `0x7FC00000`）需在完整应用固件上注入真实故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态寄存器验证。
 
 `writetest` 的验证项（上板写语义守护）：
 
@@ -122,7 +127,7 @@ exit channel_ao_test
 4. 单寄存器写速率码（寄存器 1 写 2，10 Hz）应只改目标寄存器，其余字段逐字节保持；单寄存器写类型码（寄存器 0 写 8，PT100）应只改复合类型寄存器并把 `tc_type` 归一化为 `CH_TC_TYPE_NONE`；
 5. 测试结束把通道 0 恢复为进入测试前的现场配置（若原本无有效配置则写回出厂默认 TC K 10 Hz），并读回校验；其他通道与设备地址不变。
 
-测试步骤与预期输出样例：
+测试步骤与预期输出样例（逐行输入，待上一条输出/轨迹返回后再发下一条）：
 
 ```text
 modbus_ao_test
@@ -130,8 +135,12 @@ modbus_ao_test: AoModbus started db_ok=1 addr=1
 enter modbus_ao_test (type help or exit)
 frame
 modbus: sig=FRAME_SIG @ serving (no transition)
+input 0
+ch0 in: value=nan bits=0x7FC00000 status=1
 measure 0 12.5 0
 modbus: sig=MEASURE_SIG @ serving (no transition)
+input 0
+ch0 in: value=12.500 bits=0x41480000 status=0
 cjc 25.0 1
 modbus: sig=CJC_SIG @ serving (no transition)
 writetest
@@ -196,10 +205,10 @@ exit cold_junction_ao_test
 1. `help` 确认固件运行与 RTT 命令通道正常。
 2. `channel_ao_test` -> `ao list` 确认进入时零通道；`ao start 0` -> `config ...` 观察配置生效 L1 日志与 L2 状态轨迹 -> 手动注入 `sample`/`settle`/`breakwin`/`cjc` -> `ao stop 0` -> `exit`。
 3. `cold_junction_ao_test` -> `state`/`tick` -> `fault on`/`tick 3` 观察失败与无效日志 -> `fault off`/`tick` 观察恢复日志 -> `exit`。
-4. `modbus_ao_test` -> `frame`/`measure`/`cjc` 观察事件与镜像派发 -> `writetest` 验证写语义并恢复现场配置 -> `status` -> `exit`。
+4. `modbus_ao_test` -> `frame`/`measure`/`cjc` 观察事件与镜像派发（`measure` 后待其轨迹返回再 `input <ch>`） -> `writetest` 验证写语义并恢复现场配置 -> `status` -> `exit`。
 5. 返回主菜单后可直接进入下一个上下文；上一个 AO 已退订、撤防定时器、清空队列并注销。
 
 ## 构建与烧录提示
 
-- EIDE 中切换到 `app_test` target 构建，输出位于 `build/app_test/`。该 target 显式注册 `app_test/` 下全部 `.c`，并预定义 `APP_TEST`（状态名表与 L2 轨迹层）与 `QACTIVE_CAN_STOP`（QV 端口停止 API）；为保证测试固件装入 60 KB ROM，`app_test` target 单独使用 `level-image-size` 优化（生产 `prod` 仍为 `level-1`）。
+- EIDE 中切换到 `app_test` target 构建，输出位于 `build/app_test/`。该 target 显式注册 `app_test/` 下全部 `.c`，并预定义 `APP_TEST`（状态名表与 L2 轨迹层）；`QACTIVE_CAN_STOP`（QV 端口停止 API）已由 `board/ports/qp/qp_config.h` 对所有 target 无条件定义，不在 target 宏列表中。为保证测试固件装入 60 KB ROM，`app_test` target 单独使用 `level-image-size` 优化（生产 `prod` 仍为 `level-1`）。
 - 烧录时不要执行整片擦除：Flash 最后 4 KB（`0x0800F000..0x0800FFFF`）是 `fdb_kvdb` 参数分区，整片擦除会清掉已保存的参数与校准数据。

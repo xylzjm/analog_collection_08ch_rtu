@@ -10,7 +10,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 需求 | 通道配置写（类型/速率/线性上下限/校准）、遥测读、从站地址写；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域经输入寄存器读取 |
+| 需求 | 通道配置写（类型/速率/线性上下限/校准）、遥测读、从站地址写；通道故障经状态寄存器独立上报，故障时测量值固定为规范 NaN，冷端+设备故障合并为设备故障位域经输入寄存器读取 |
 | 协议 | Modbus RTU 9600 8N1；FC03/FC06/FC16 保持寄存器、FC04 输入寄存器、FC17 报告 ID；FC01/02/05/15 无数据空间（回 01） |
 | 数值编码 | **float32（IEEE-754），2 寄存器，大端字序（高字在低地址）**；u16 单寄存器 |
 | 独占资源 | `modbus_slave_board_get()` 实例与 `modbus_slave_board_config()` 平台配置、RX/TX 缓冲（板级 256 B 各）、参数分区（FlashDB `fdb_kvdb`） |
@@ -33,7 +33,9 @@
    就是变化检查快照（总体设计 §1 理由 3），不再另存 snapshot。`config.applied[]` 记录通道
    是否已接受：apply 成功置 1；运行期断线检测写失败降级时通道发布
    `CFG_APPLIED_SIG{applied=0}` 清回 0，使上位机同值重写触发重试；输入寄存器镜像 =
-   各事件最近状态；故障锁存随镜像维护（§5）。
+   各事件最近状态；故障锁存随镜像维护（§5）。构造函数把 `telemetry.value[ch]` 初始化为
+   规范静默 NaN（对应 `status[ch] = 1` 未配置）；`MEASURE_SIG` 无条件覆盖写
+   `value/status`，故障事件已携带规范 NaN，本 AO 不做二次转换。
 5. **同步可读**：寄存器回调在 `modbus_slave_advance()`（本 AO RTC）内同步执行，
    事件之外无共享数据旁路。帧事件用静态事件（核心 CAPTURED 期丢弃字节，至多一条
    在途）。
@@ -50,7 +52,7 @@
 | --- | --- | --- | --- |
 | `FRAME_SIG` | 无 | TMR14 T3.5 ISR | `modbus_slave_advance()`（NONE/HANDLED/SENDING 均安全） |
 | `TX_DONE_SIG`/`TX_TIMEOUT_SIG` | 无 | TX ISR | 诊断计数，核心已自行恢复 |
-| `MEASURE_SIG` | `{ch,value,status}` | 发布（AoChannel） | `telemetry.value/status[ch]` 覆盖写 |
+| `MEASURE_SIG` | `{ch,value,status}` | 发布（AoChannel） | `telemetry.value/status[ch]` 无条件覆盖写；`status` 非 0 时事件 `value` 为规范 NaN（0x7FC00000），原样入镜像 |
 | `CJC_SIG` | `{temp_c,valid}` | 发布（AoColdJunction） | `telemetry.cjc_temp/cjc_valid` 覆盖写 + b0 判定；兼诊断节拍 |
 | `CFG_APPLIED_SIG` | `{ch, applied}` | 发布（AoChannel） | `config.applied[ch] = applied ? 1 : 0`：apply 成功记 1；运行期写失败降级记 0（清记账，供同值重写重试） |
 | `CONFIG_SET_SIG` | `{ch,cfg}` | **输出**：本 AO（启动加载 / 写帧提交成功）→ 8×`AoChannel` | 每通道一条；仅提交成功后发布 |
@@ -92,8 +94,11 @@ KV `cfg/chN` 同基）基址 = `n*16`；
 
 通道块 8 寄存器，通道 n（**0 基**）基址 = `n*8`：+0..+1 工程量测量值（**滤波后工程值**：
 码值经软件滤波后校准换算 `raw×gain+offset`，float32，滤波见 `channel_ao.md` §5）；
-+2 通道状态 u16（0..8 码表见 `channel_ao.md` §3）；+3..+7 保留读 0。通道故障不占用
-设备故障位域：状态寄存器是通道健康度唯一上报点。
+通道状态码为 0 时输出有效工程值，通道状态码非 0 时固定为规范静默 NaN（float32 位型
+`0x7FC00000`，高字 `0x7FC0`、低字 `0x0000`），包括状态 1 未配置（构造函数镜像初值
+即 NaN）；`reg_map` 原样透传，不在映射层改写。+2 通道状态 u16（0..8 码表见
+`channel_ao.md` §3）；+3..+7 保留读 0。通道故障不占用设备故障位域：状态寄存器是
+通道健康度唯一上报点。
 
 系统块基址 64：+0..+1 冷端温度 float32；+2..+3 保留；+4 **设备故障位域** u16（§5）；
 +5..+7 保留。冷端有效性不在寄存器层单列，由故障位 b0 表达。
@@ -223,6 +228,9 @@ DEV：  addr_valid（1..247）；非法 → EX 03
 板上 `app_test` 的 `modbus_ao_test` 覆盖写事务与持久化：`writetest` 验证合法基线
 写回、NaN/±Inf 校准值与速率码 13 被 EX 03 拒绝、空档/跨块写返回 EX 02、寄存器
 读-改-写只改目标字段并恢复现场配置；`frame`/`txdone`/`txtimeout` 与 `measure`/
-`cjc`/`applied` 注入覆盖镜像派发（详见 `app_test/README.md`）。上板验证要点（尚未在
-硬件收口）：读写回环、掉电循环（写入瞬间反复断电，旧值或新值）、设备故障位 b0..b3
-组合实验、地址变更、应答时序。
+`cjc`/`applied` 注入覆盖镜像派发（`measure` 为原始事件注入，不做状态/值归一化）；
+`input <ch>` 只验证镜像构造初值（`status=1` + `0x7FC00000`）与注入后的输入寄存器
+透传——本上下文只启动 AoModbus，不启动 AoChannel，真实通道故障发布的规范 NaN 需在
+完整固件上注入真实故障后经 `mbpoll` FC04 读取输入寄存器验证（详见
+`app_test/README.md`）。上板验证要点（尚未在硬件收口）：读写回环、掉电循环（写入
+瞬间反复断电，旧值或新值）、设备故障位 b0..b3 组合实验、地址变更、应答时序。

@@ -33,7 +33,7 @@ typedef struct {
 
 /** @brief 遥测区镜像：馈送输入寄存器的最近遥测。 */
 typedef struct {
-    float value[BOARD_CHANNEL_COUNT];     /**< 最近测量值。 */
+    float value[BOARD_CHANNEL_COUNT];     /**< 最近测量值；通道故障时为规范 NaN。 */
     uint16_t status[BOARD_CHANNEL_COUNT]; /**< 通道状态码（ch_status_t）。 */
     float cjc_temp;                       /**< 最近冷端温度。 */
     uint8_t cjc_valid;                    /**< 故障字 b0 来源。 */

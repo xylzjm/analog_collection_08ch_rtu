@@ -138,7 +138,7 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 
 ### analog_input_function_test —— 模拟输入功能层（新板断线阈值定标量测台）
 
-通过 `analog_input_board` 接口按输入类型配置通道，输出测量模式下的 24 位原始码值，以及 TC/PT100 在断线检测打开与关闭时的原始码与接线判定，用于核对台架指纹与板级阈值。默认采样率使用板级默认 10 Hz；`cfg`/`run` 内按接口返回的 `first_conversion_delay_ms`（2 个转换周期，约 200 ms）等待落定；TC/PT100 检测相统一固定 100 Hz（PT100 每相 settle=20 ms、检测相窗口恒约 40 ms，TC 检测相等待 200 ms，GAIN_16 下约 73 ms 即饱和，200 ms 为保守值，可评估缩短）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测到首个测量值 PT100 = 40 ms + 通道 settle、TC = 200 ms + 通道 settle（通道 100 Hz 时 60/220 ms，默认 10 Hz 时 240/400 ms）。PT100 断线检查按三步非阻塞契约推进（`check_wire_break` 返回 `PENDING` 时等 `wait_ms` 再调），用例在循环中完成 P/N 两相。
+通过 `analog_input_board` 接口按输入类型配置通道，输出测量模式下的 24 位原始码值，以及 TC/PT100 在断线检测打开与关闭时的原始码与接线判定，用于核对台架指纹与板级阈值。默认采样率使用板级默认 10 Hz；`cfg`/`run` 内按接口返回的 `first_conversion_delay_ms`（2 个转换周期，约 200 ms）等待落定；TC/PT100 检测相统一固定 100 Hz（PT100 每相 settle=20 ms、检测相窗口恒约 40 ms，TC 检测相等待 150 ms，GAIN_16 下约 73 ms 即饱和，150 ms 为实测收紧后的保守值）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测到首个测量值 PT100 = 40 ms + 通道 settle、TC = 150 ms + 通道 settle（通道 100 Hz 时 60/170 ms，默认 10 Hz 时 240/350 ms）。PT100 断线检查按三步非阻塞契约推进（`check_wire_break` 返回 `PENDING` 时等 `wait_ms` 再调），用例在循环中完成 P/N 两相。
 
 类型与转换上下文（仅用于显示 `value=`，原始码是量测台主输出）：
 

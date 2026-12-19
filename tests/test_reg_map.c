@@ -535,6 +535,42 @@ static void test_input_layout(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* 故障测量值规范 NaN                                                         */
+/*----------------------------------------------------------------------------*/
+
+static void test_invalid_measure_nan(void)
+{
+    float value[BOARD_CHANNEL_COUNT];
+    uint16_t status[BOARD_CHANNEL_COUNT];
+    uint8_t buf[REG_MAP_CH_IN_LEN * 2U];
+    const reg_span_t* span;
+    float nan_value = ch_measure_nan();
+    uint16_t i;
+
+    /* 辅助生成的 NaN 位型精确等于规范值，不依赖 NAN 宏变体。 */
+    CHECK(float_to_bits(nan_value) == CH_MEASURE_NAN_BITS);
+    CHECK(float_to_bits(nan_value) == 0x7FC00000U);
+
+    for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
+        value[i]  = nan_value;
+        status[i] = (uint16_t)(i + 1U); /* 覆盖状态 1..8 全部非零码 */
+    }
+
+    /* 每个非零状态都经 reg_map 原样透传为高字 0x7FC0、低字 0x0000。 */
+    for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
+        uint16_t base = (uint16_t)(i * REG_MAP_CH_IN_STRIDE);
+
+        CHECK(reg_map_check(REG_SPACE_INPUT, base, REG_MAP_CH_IN_LEN, &span)
+              == MODBUS_SLAVE_EX_NONE);
+        reg_map_input_encode(value, status, 0.0f, 0U, span, base,
+                             REG_MAP_CH_IN_LEN, buf);
+        CHECK(modbus_slave_get_u16(&buf[0]) == 0x7FC0U);
+        CHECK(modbus_slave_get_u16(&buf[2]) == 0x0000U);
+        CHECK(modbus_slave_get_u16(&buf[4]) == status[i]);
+    }
+}
+
+/*----------------------------------------------------------------------------*/
 /* 故障字                                                                     */
 /*----------------------------------------------------------------------------*/
 
@@ -558,6 +594,7 @@ int main(void)
     test_span_exhaustive();
     test_span_identity();
     test_input_layout();
+    test_invalid_measure_nan();
     test_fault_word();
 
     printf("%d checks, %d failures\n", checks, failures);

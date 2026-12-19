@@ -12,6 +12,7 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 
 #include "board_config.h"
 #include "qpc.h"
@@ -107,7 +108,7 @@ typedef struct {
     float gain;         /**< 校准增益。 */
 } ch_config_t;
 
-/** @brief 通道状态寄存器码（线上值冻结）。 */
+/** @brief 通道状态寄存器码（线上编码固定）。 */
 typedef enum {
     CH_STATUS_OK               = 0, /**< 有效测量。 */
     CH_STATUS_UNCONFIGURED     = 1, /**< 无生效配置。 */
@@ -119,6 +120,19 @@ typedef enum {
     CH_STATUS_HW_ERROR         = 7, /**< 硬件或 IO 错误。 */
     CH_STATUS_OUT_OF_RANGE     = 8  /**< 转换超量程。 */
 } ch_status_t;
+
+/** @brief 通道故障时测量值的规范静默 NaN float32 位型（0x7FC00000）。 */
+#define CH_MEASURE_NAN_BITS 0x7FC00000UL
+
+/** @brief 生成通道故障时使用的规范静默 NaN float32（精确位型）。 */
+static inline float ch_measure_nan(void)
+{
+    uint32_t bits = (uint32_t)CH_MEASURE_NAN_BITS;
+    float value;
+
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
 
 /*----------------------------------------------------------------------------*/
 /* 信号与事件载荷                                                             */
@@ -153,8 +167,8 @@ typedef struct {
 typedef struct {
     QEvt super;      /**< 事件头。 */
     uint8_t ch;      /**< 通道索引，0 基。 */
-    float value;     /**< 校准后的工程值（故障时冻结）。 */
-    uint16_t status; /**< 通道状态码（ch_status_t）。 */
+    float value;     /**< 校准后的工程值；status != CH_STATUS_OK 时为规范 NaN。 */
+    uint16_t status; /**< 通道状态码（ch_status_t）；非 0 时 value 为规范 NaN。 */
 } measure_evt_t;
 
 /** @brief CFG_APPLIED_SIG 载荷（池 A）。 */

@@ -12,7 +12,7 @@
 | 状态机 | QHsm 手写（`Q_TRAN`/`Q_SUPER`），一状态一处理函数 |
 | 独占资源 | `analog_input_t`（构造注入：`channel_ao_ctor(me, ch, input)`，组合根经 `analog_input_board_get(ch)` 接线——板级 API 与 AO/事件层均 0 基）：SIG24131 配置/读数、CV/COM 前端开关、IDAC |
 | 依赖接口 | `analog_input.h` 六操作：`configure / read_sample / convert / enable_break_detection / disable_break_detection / check_wire_break`（全部非阻塞，延迟经出参返回；断线检查为三步契约 `enable`(返延迟)→`[等→check]` 循环直到 `OK`（中间步 `PENDING`+`wait_ms`）→`disable`(返延迟)） |
-| 扩展变量 | `cfg`（生效配置）、`pending`（待应用）、`cjc_temp`/`cjc_valid` 缓存、`wire`（断线结果）、`last_value`、`settle_ms`、`filt`（码值滤波状态，`channel_filter_t`） |
+| 扩展变量 | `cfg`（生效配置）、`pending`（待应用）、`cjc_temp`/`cjc_valid` 缓存、`wire`（断线结果）、`settle_ms`、`filt`（码值滤波状态，`channel_filter_t`） |
 
 ## 2. 职责与不变量
 
@@ -22,8 +22,12 @@
    经 `pending` + `APPLY_SIG` 隔离重入（§6）。
 3. **校准语义**：`convert()` 直接输出校准后工程量（板级换算模块内完成
    `raw × gain + offset`；TC 已含冷端补偿，线性型已按 `linear_min/max` 映射）。
-4. **测量值有效性**：TC 通道在冷端无效期间不输出换算值（状态 6、值冻结）；断线检测
-   期间值冻结、状态维持上一结果（**无"检测中"过渡码**，断线在检查完成时揭示）。
+4. **测量值有效性**：`MEASURE_SIG.value` 的有效性由 `status` 决定：`status == 0` 为
+   滤波后校准工程值；`status != 0`（状态 1..8）时唯一发布出口 `publish()` 统一置为
+   规范静默 NaN（float32 位型 `0x7FC00000`）。TC 通道在冷端无效期间不输出换算值
+   （状态 6、值 NaN）；断线检测期间不发布新结果、状态维持上一结果（**无"检测中"
+   过渡码**，断线在检查完成时揭示，揭示时按故障状态发布 NaN）。故障恢复后下一拍
+   成功采样即恢复正常工程值。
 5. 所有等待（稳定拍、窗口、采样周期）都是状态 + 时间事件，无忙等无阻塞。
 6. **改配隔离不变量**：改配不同 dispatch 重入——`CONFIG_SET_SIG` 只缓存 `pending`
    并投递 `APPLY_SIG`、转 Unconfigured，真正 `configure()` 在下一 dispatch 才执行；
@@ -40,15 +44,15 @@
 | `SETTLE_SIG` | 无 | `te_settle` 自投 | 静态 | Detecting=检查步就绪（`PENDING` 循环续 arm）；Settling=转换就绪；迟到事件结构上不可达（§6） |
 | `BREAK_WINDOW_SIG` | 无 | `te_break` 自投 | 静态 | 仅 Measuring 响应→Detecting；他态默认忽略 |
 | `DETECT_ABORT_SIG` | 无 | Detecting entry 失败自投 | 静态 | 仅 Detecting 响应→Unconfigured（撤定时器，等上位机重写） |
-| 输出 `MEASURE_SIG` | `{ch, value, status}`（`ch` 0 基） | 本 AO 发布 | 池A 动态 | 每次采样一条（含冻结分支）；断线检查发现断线即时揭示一条 |
+| 输出 `MEASURE_SIG` | `{ch, value, status}`（`ch` 0 基） | 本 AO 发布 | 池A 动态 | 每次采样一条（含故障早退分支；`status` 非 0 时 `value` 为规范 NaN）；断线检查发现断线即时揭示一条 |
 | 输出 `CFG_APPLIED_SIG` | `{ch, applied}` | 本 AO 发布 | 池A 动态 | apply 成功发布 `applied=1`；运行期写失败降级 Unconfigured 发布 `applied=0` 清 AoModbus 记账；configure 失败不发布（applied 维持 0，状态 7 + 同值重写重试） |
 
-通道状态码（`status`，u16，与寄存器映射一致，wire 值冻结）：
+通道状态码（`status`，u16，与寄存器映射一致，wire 编码固定）：
 
 | 码 | 含义 | 触发 |
 | --- | --- | --- |
 | 0 | 正常 | 有效测量 |
-| 1 | 未配置（无生效配置） | AoModbus 镜像初值表达（含 flash 加载失败），等待上位机下发；重配隔离途经不发布（状态维持，无闪烁） |
+| 1 | 未配置（无生效配置） | AoModbus 镜像初值表达（含 flash 加载失败），测量值初值为规范 NaN，等待上位机下发；重配隔离途经不发布（状态维持，无闪烁） |
 | 2 | 热电偶断线 | TC 通道断线检查发现回路开路（线位不可分辨） |
 | 3 | PT100 激励线 P（AIN_P）断 | PT100 通道 `ANALOG_INPUT_WIRE_BROKEN_LEAD_P`（泛型 `BROKEN_LEAD` 兜底同码） |
 | 4 | PT100 激励线 N（AIN_N）断 | PT100 通道 `ANALOG_INPUT_WIRE_BROKEN_LEAD_N` |
@@ -56,6 +60,11 @@
 | 6 | 冷端无效（TC） | `!cjc_valid` 时的采样拍 |
 | 7 | 硬件/IO 错误 | `configure/read_sample` 返回 ERR_IO/ERR_STATE；断线检测运行期写失败（enable/check 写 N 相/disable）降级；断线检查读失败；PT100 泛型 `BROKEN` |
 | 8 | 转换超量程 | `convert` 返回 ERR_CONVERSION |
+
+测量值契约：`status == 0` 时 `value` 为滤波后校准工程值；`status != 0`（码 1..8）时
+唯一发布出口 `publish()` 统一置 `value` 为规范静默 NaN（float32 位型 `0x7FC00000`，
+`ch_measure_nan()`；高字 `0x7FC0`、低字 `0x0000`）；故障恢复后下一拍成功采样恢复
+正常值。
 
 断线码按**通道类型**解释：TC 通道任一断线结果一律报 2（回路开路，两根线位不可
 分辨）；PT100 按线位报 3/4/5；PT100 收到不可分辨的 `ANALOG_INPUT_WIRE_BROKEN`
@@ -80,7 +89,7 @@ AoChannel (top, 初始 → Unconfigured)
 | --- | --- | --- | --- |
 | `Unconfigured` | 无生效配置/改配隔离中，不碰硬件测量路径；唯一出边 `APPLY_SIG` | disarm 全部定时器（无条件）；**不发布状态**（镜像维持，无 1 码闪烁） | Working 不变量：`cfg` 已被 `analog_input_configure()` 接受 |
 | `Working` | 配置生效；`CJC_SIG`/`CONFIG_SET_SIG` 公共处理 | — | initial 目标由配置类型决定（APPLY_SIG 重入路径） |
-| `Detecting` | 硬件在断线检测模式（PT100 两相推进中），值冻结、状态维持 | `enable_break_detection(&d)`：非 OK→发布状态 7 + `CFG_APPLIED_SIG{applied=0}` + 自投 `DETECT_ABORT_SIG`→Unconfigured；OK→arm `te_settle(d)`（不发布断线结果） | `check_wire_break` 只在此态合法（`PENDING` 循环） |
+| `Detecting` | 硬件在断线检测模式（PT100 两相推进中），不发布新测量值、状态维持 | `enable_break_detection(&d)`：非 OK→发布状态 7 + `CFG_APPLIED_SIG{applied=0}` + 自投 `DETECT_ABORT_SIG`→Unconfigured；OK→arm `te_settle(d)`（不发布断线结果） | `check_wire_break` 只在此态合法（`PENDING` 循环） |
 | `Settling` | 硬件在测量模式，等首个有效转换 | arm `te_settle(settle_ms)` | `settle_ms` 由来源转换写入 |
 | `Measuring` | 周期采样循环 | arm `te_sample(ticks)`；可检测型 arm `te_break(3000)` | `read_sample/convert` 只在此态合法 |
 
@@ -122,17 +131,20 @@ AoChannel (top, 初始 → Unconfigured)
 ## 5. `do_sample()` 动作
 
 ```text
-wire != OK                            → 发布状态 2/3/4/5（值冻结），返回
-read_sample(&code)                    失败 → 发布状态 7（值冻结），返回
-TC 且 !cjc_valid                      → 发布状态 6（值冻结），返回
+wire != OK                            → 发布状态 2/3/4/5（发布口置 NaN），返回
+read_sample(&code)                    失败 → 发布状态 7（发布口置 NaN），返回
+TC 且 !cjc_valid                      → 发布状态 6（发布口置 NaN），返回
 code = channel_filter_push(&filt, code)   滤波码值（convert 之前）
-convert(code, ctx, &value)            失败 → 发布状态 8（值冻结），返回
-last_value 更新；发布 MEASURE_SIG(ch, value, 0)
+convert(code, ctx, &value)            失败 → 发布状态 8（发布口置 NaN），返回
+发布 MEASURE_SIG(ch, value, 0)
 ```
 
-`值冻结` = 值字段填 `last_value`（尚无首值时 0），有效性以状态码为准。`ctx` 组装：
-全部字段无条件填写（`cold_junction = cjc_temp`、`linear_min/linear_max = cfg.*`、
-`gain/offset = cfg.*`），各输入类型只消费自己需要的字段。
+`publish()` 是所有 `MEASURE_SIG` 的唯一出口：`status != CH_STATUS_OK` 时把 `value`
+置为规范静默 NaN（float32 位型 `0x7FC00000`，`ch_measure_nan()`）；`status == 0`
+时透传工程值。故障分支不参与滤波/转换输出，恢复后下一拍成功采样自然恢复正常值。
+`ctx` 组装：全部字段无条件填写（`cold_junction = cjc_temp`、
+`linear_min/linear_max = cfg.*`、`gain/offset = cfg.*`），各输入类型只消费自己需要
+的字段。
 
 ### 软件滤波（码值域，`channel_filter.*`）
 
@@ -148,14 +160,13 @@ last_value 更新；发布 MEASURE_SIG(ch, value, 0)
   `rate_millihz()` 查表取得；α 本身现算、无查表、无 libm）。阶跃 95 % 落定
   ≈ 3τ = 0.6 s（τR ≫ 1 的档位；低速档离散修正显著，落定约 4 个样本，已知
   接受项）。
-- **准入规则**：通过 wire/read/CJC 三道前置检查的样点才进窗（CJC 无效拍不进窗，
-  与冻结语义对齐）；`convert` 失败的真实激励样点已进窗——状态 8（超量程）由此
-  描述的是滤波后码值（convert 的入参）而非原始样点，恢复行为分两种情形：
-  持续越界（≥2 拍进窗）把 EMA 拉向被拒码值，恢复首拍可能过冲；单/双拍毛刺被
-  中值掩掉，状态 8 最多延迟 2 拍才揭示（单拍越界根本不揭示）。冻结值永不进窗
-  （故障分支早退在推入之前，结构上自然
-  成立）。Settling 首拍走完整滤波路径，首次推入预填窗口与 EMA，首值立即有效、
-  无暖机跳变。
+- **准入规则**：通过 wire/read/CJC 三道前置检查的样点才进窗（CJC 无效拍不进窗；
+  故障拍发布 NaN，不参与滤波）；`convert` 失败的真实激励样点已进窗——状态 8（超
+  量程）由此描述的是滤波后码值（convert 的入参）而非原始样点，恢复行为分两种情
+  形：持续越界（≥2 拍进窗）把 EMA 拉向被拒码值，恢复首拍可能过冲；单/双拍毛刺
+  被中值掩掉，状态 8 最多延迟 2 拍才揭示（单拍越界根本不揭示）。故障早退分支
+  在推入之前返回，因此不会进窗；发布口按状态置 NaN 不改变滤波状态。Settling
+  首拍走完整滤波路径，首次推入预填窗口与 EMA，首值立即有效、无暖机跳变。
 - **状态与复位**：`channel_filter_t`（中值窗口 3×int32 + 计数 + EMA 状态 + α，
   24 B/实例）内嵌 `channel_ao_t`，每 AO 独占。改配（APPLY 成功路径）复位窗口并按
   新速率重算 α——换类型/换速率必复位，防跨量程脏窗口残留。
@@ -180,12 +191,12 @@ raw 对比手段。
 断线检测相数据率统一固定 100 Hz（100000 mHz，DR 码 0x0C），TC 与 PT100 检测相
 都适用，不再随通道速率；恢复测量延迟仍按通道原速率。PT100 P/N 两相各按
 `SETTLE_CONVERSIONS=2` 拍建立，每相 settle=20 ms，PT100 检测相窗口恒约 40 ms
-（P/N 两相各 20 ms，不再随通道速率）；TC 检测相固定等待 200 ms
-（`ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS`，GAIN_16 下约 73 ms 即饱和，200 ms
-为保守值，可评估缩短；100 Hz 数据率可保留）。`disable` 后恢复测量按通道原速率
+（P/N 两相各 20 ms，不再随通道速率）；TC 检测相固定等待 150 ms
+（`ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS`，GAIN_16 下约 73 ms 即饱和，150 ms
+为实测收紧后的保守值；100 Hz 数据率可保留）。`disable` 后恢复测量按通道原速率
 再等 2 个转换周期（默认 10 Hz 为 200 ms），故从进入检测到首个测量值：
-PT100 = 40 ms + 通道 settle、TC = 200 ms + 通道 settle（通道 100 Hz 时 60/220 ms，
-默认 10 Hz 时 240/400 ms）。板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认
+PT100 = 40 ms + 通道 settle、TC = 150 ms + 通道 settle（通道 100 Hz 时 60/170 ms，
+默认 10 Hz 时 240/350 ms）。板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认
 （开路饱和 0x7FFFFF→BROKEN，短接 0x01E0EB→NORMAL，阈值 0x500000）；PT100 100 Hz
 检测相与 BUF=1 配置（CONF0=0x04868B）经 burnout 测试确认（全开两相饱和 0x7FFFFF→
 BROKEN_RETURN）。历史 vbias=0 饱和太慢、vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s
@@ -235,10 +246,12 @@ Unconfigured，FIFO 全序保证迟到的 `SETTLE_SIG` 只能落在 Unconfigured
 | 断线检测配置写失败（enable/check 写 N 相/disable） | 合法异常 | fail-stop：`mark_unconfigured()` + phase=IDLE + 返回错误；AO 状态 7 + `CFG_APPLIED_SIG{applied=0}` + 降级 Unconfigured 等上位机重写 |
 | 断线检查读失败 | 合法异常 | 不改配置：phase=IDLE + 返回错误；AO 状态 7 + disable 写回测量（OK→Settling 本轮放弃、下窗口再检；非 OK→状态 7 + applied=0 降级 Unconfigured） |
 | SIG24131 IO 错误 | 合法异常 | 状态 7，下拍重试；连续失败不升级 |
-| 冷端失效 | 合法异常 | TC 状态 6 值冻结，CJC 恢复后自动续测 |
-| `convert` 超量程 | 合法异常 | 状态 8，值冻结，下一拍继续 |
+| 冷端失效 | 合法异常 | TC 状态 6（测量值 NaN），CJC 恢复后自动续测 |
+| `convert` 超量程 | 合法异常 | 状态 8（测量值 NaN），下一拍继续 |
 | configure 失败 | 合法异常 | 状态 7 + 降级 Unconfigured 等待重配（不发布 CFG_APPLIED，applied 保持 0） |
 | 队列/池耗尽 | Bug/容量缺陷 | 满队由 `QActive_post_` 的自检（<130>）断言暴露，不静默丢 |
+
+上表所有非 0 状态经 `publish()` 发布的测量值均为规范 NaN（float32 位型 `0x7FC00000`）。
 
 ## 8. 日志点
 
@@ -264,14 +277,24 @@ Unconfigured，FIFO 全序保证迟到的 `SETTLE_SIG` 只能落在 Unconfigured
 
 ## 9. 验证要点
 
-板上 `app_test` 的 `channel_ao_test` 上下文（逐通道构造/启动 + L2 虚表三通轨迹）覆盖：
-先检后测轨迹、3 s 循环、状态码映射（含 `wire_status_code` 情形）、改配竞态穷举
-（迟到事件全落 Unconfigured、连续改配合并为一次 configure）、速率档位（手动注入与
-状态观察）、滤波集成（发布值 = convert(滤波码值)、单点毛刺抹除、故障拍冻结值且窗口
-不动、CJC 无效拍不进窗、APPLY 复位无旧量程残留、超量程进窗后的恢复轨迹）；操作命令
-与样例见 `app_test/README.md`。宿主纯逻辑测试 `tests/test_channel_filter.c`（另有
-`-DCHANNEL_FILTER_ENABLE=0` 直通变体 `test_channel_filter_disabled`）覆盖：毛刺抹除、
-阶跃落定样本数对照 τ = 0.2 s 解析值（多速率档）、α 边界（2.5/100 Hz）、历史极值界、
-±0.5 LSB 量化界、复位重填、仿射交换性（含滤波生效的敏感性断言，恒等实现可证伪）。
-上板验证：断线注入（2 / 3、4、5）、冷端失效（6）、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）
-仍需硬件收口。
+`app_test` 的观察边界：
+
+- `channel_ao_test`（逐通道构造/启动 + L2 虚表三通轨迹）可观察状态迁移与配置/故障状态
+  命令：先检后测轨迹、3 s 循环、改配竞态穷举（迟到事件全落 Unconfigured、连续改配
+  合并为一次 configure）、速率档位（手动注入）、状态命令中的 `fault_status`/生效配置。
+  L2 轨迹只打印状态迁移与信号名，**不打印 `MEASURE_SIG.value`**，不能据此断言发布值、
+  滤波中间量或故障 NaN。
+- `modbus_ao_test` 只启动 AoModbus：`input <ch>` 可验证镜像构造初值（`status=1` +
+  `0x7FC00000`）与手工注入 `MEASURE_SIG` 后的输入寄存器透传；`measure` 是原始事件注入，
+  不自动归一化 `status != 0` 的 value，本上下文不启动 AoChannel，不产生真实故障事件。
+- 真实通道故障发布的测量值（状态非 0 ⇔ NaN `0x7FC00000`）与状态码，须在完整应用
+  固件上注入真实断线/冷端/超量程故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态
+  寄存器验证。操作命令与样例见 `app_test/README.md`。
+
+宿主纯逻辑测试 `tests/test_channel_filter.c`（另有 `-DCHANNEL_FILTER_ENABLE=0` 直通
+变体 `test_channel_filter_disabled`）覆盖：毛刺抹除、阶跃落定样本数对照 τ = 0.2 s
+解析值（多速率档）、α 边界（2.5/100 Hz）、历史极值界、±0.5 LSB 量化界、复位重填、
+仿射交换性（含滤波生效的敏感性断言，恒等实现可证伪）。
+
+上板验证：断线注入（2 / 3、4、5）与冷端失效（6）时经 `mbpoll` FC04 同时核对状态码
+及对应测量值规范 NaN、8×100 Hz 压测（队列 `getQueueMin` ≥ 5）仍需硬件收口。

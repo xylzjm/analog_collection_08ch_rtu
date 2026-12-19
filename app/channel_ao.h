@@ -39,7 +39,6 @@ typedef struct {
     ch_config_t pending;   /**< 等待 APPLY_SIG 的配置。 */
     channel_filter_t filt; /**< 码值软件滤波状态（中值-3 + EMA）。 */
     float cjc_temp;        /**< 缓存的冷端温度。 */
-    float last_value;      /**< 最近发布的值（故障时冻结）。 */
     uint32_t settle_ms;    /**< 下一次进入 Settling 的延迟。 */
     uint8_t cjc_valid;     /**< 缓存的冷端有效性。 */
     uint8_t wire;          /**< 最近一次检查的 analog_input_wire_status_t。 */
