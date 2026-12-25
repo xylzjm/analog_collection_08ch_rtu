@@ -1,6 +1,7 @@
 #include "analog_input_board.h"
 
 #include "analog_input_convert.h"
+#include "board_pinmap.h"
 
 #include "at32f421_wk_config.h"
 #include "wk_system.h"
@@ -28,33 +29,6 @@ static analog_input_status_t map_status(sig24131_status_t status)
     return ANALOG_INPUT_ERR_IO;
 }
 
-/** @brief 一个模拟通道的 CV/COM 开关引脚。 */
-typedef struct {
-    gpio_type* cv_port;
-    uint16_t cv_pin;
-    gpio_type* com_port;
-    uint16_t com_pin;
-} front_end_switch_t;
-
-/* 可选通道随 BOARD_CHANNEL_COUNT 一同编译剔除。 */
-static const front_end_switch_t switches[BOARD_CHANNEL_COUNT] = {
-    {CTRL_CV_1_GPIO_PORT, CTRL_CV_1_PIN, CTRL_COM_1_GPIO_PORT, CTRL_COM_1_PIN},
-    {CTRL_CV_2_GPIO_PORT, CTRL_CV_2_PIN, CTRL_COM_2_GPIO_PORT, CTRL_COM_2_PIN},
-    {CTRL_CV_3_GPIO_PORT, CTRL_CV_3_PIN, CTRL_COM_3_GPIO_PORT, CTRL_COM_3_PIN},
-    {CTRL_CV_4_GPIO_PORT, CTRL_CV_4_PIN, CTRL_COM_4_GPIO_PORT, CTRL_COM_4_PIN},
-#if BOARD_CHANNEL_COUNT >= 5U
-    {CTRL_CV_5_GPIO_PORT, CTRL_CV_5_PIN, CTRL_COM_5_GPIO_PORT, CTRL_COM_5_PIN},
-#endif
-#if BOARD_CHANNEL_COUNT >= 6U
-    {CTRL_CV_6_GPIO_PORT, CTRL_CV_6_PIN, CTRL_COM_6_GPIO_PORT, CTRL_COM_6_PIN},
-#endif
-#if BOARD_CHANNEL_COUNT >= 7U
-    {CTRL_CV_7_GPIO_PORT, CTRL_CV_7_PIN, CTRL_COM_7_GPIO_PORT, CTRL_COM_7_PIN},
-#endif
-#if BOARD_CHANNEL_COUNT >= 8U
-    {CTRL_CV_8_GPIO_PORT, CTRL_CV_8_PIN, CTRL_COM_8_GPIO_PORT, CTRL_COM_8_PIN},
-#endif
-};
 static void write_switch(gpio_type* port,
                          uint16_t pin,
                          uint8_t level)
@@ -69,38 +43,38 @@ static void write_switch(gpio_type* port,
 static void set_front_end(const analog_input_board_t* instance,
                           analog_input_type_t type)
 {
-    const front_end_switch_t* entry;
-    uint8_t com;
-    uint8_t cv;
+    const board_pin_binding_t* com;
+    const board_pin_binding_t* cv_pin;
+    uint8_t com_level;
+    uint8_t cv_level;
 
-    entry = &switches[instance->channel];
-    com   = (uint8_t)((type == ANALOG_INPUT_TYPE_PT100) ? 0U : 1U);
-    cv    = (uint8_t)((type == ANALOG_INPUT_TYPE_4_20MA) ? 1U : 0U);
+    com       = board_pinmap_com(instance->channel);
+    cv_pin    = board_pinmap_cv(instance->channel);
+    com_level = (uint8_t)((type == ANALOG_INPUT_TYPE_PT100) ? 0U : 1U);
+    cv_level  = (uint8_t)((type == ANALOG_INPUT_TYPE_4_20MA) ? 1U : 0U);
 
-    write_switch(entry->com_port, entry->com_pin, com);
-    write_switch(entry->cv_port, entry->cv_pin, cv);
+    write_switch(com->port, com->pin, com_level);
+    write_switch(cv_pin->port, cv_pin->pin, cv_level);
 }
 
 static void fill_config(sig24131_config_t* adc,
                         analog_input_type_t type)
 {
+    /* 所有输入类型保持 REF_EN=0（不驱动 REFP 节点）。 */
     sig24131_default_config(adc);
 
     /* 开启 SIG24131 快速启动模式（CONF0 bit18）。 */
     adc->fast_startup = 1U;
     switch ( type ) {
         case ANALOG_INPUT_TYPE_THERMOCOUPLE:
-
-            adc->vbias_enable              = 1U;
-            adc->reference                 = SIG24131_REF_INTERNAL_2V5;
-            adc->internal_reference_enable = 1U;
-            adc->gain                      = ANALOG_INPUT_BOARD_THERMOCOUPLE_GAIN;
-            adc->mux_p                     = ANALOG_INPUT_BOARD_SENSOR_MUX_P;
-            adc->mux_n                     = ANALOG_INPUT_BOARD_SENSOR_MUX_N;
+            adc->vbias_enable = 1U;
+            adc->reference    = SIG24131_REF_INTERNAL_2V5;
+            adc->gain         = ANALOG_INPUT_BOARD_THERMOCOUPLE_GAIN;
+            adc->mux_p        = ANALOG_INPUT_BOARD_SENSOR_MUX_P;
+            adc->mux_n        = ANALOG_INPUT_BOARD_SENSOR_MUX_N;
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
-
             adc->reference        = SIG24131_REF_EXTERNAL;
             adc->gain             = ANALOG_INPUT_BOARD_RTD_GAIN;
             adc->mux_p            = ANALOG_INPUT_BOARD_SENSOR_MUX_P;
@@ -112,19 +86,17 @@ static void fill_config(sig24131_config_t* adc,
             break;
 
         case ANALOG_INPUT_TYPE_4_20MA:
-            adc->reference                 = SIG24131_REF_INTERNAL_2V5;
-            adc->internal_reference_enable = 1U;
-            adc->gain                      = ANALOG_INPUT_BOARD_CURRENT_GAIN;
-            adc->mux_p                     = ANALOG_INPUT_BOARD_LINEAR_MUX_P;
-            adc->mux_n                     = ANALOG_INPUT_BOARD_LINEAR_MUX_N;
+            adc->reference = SIG24131_REF_INTERNAL_2V5;
+            adc->gain      = ANALOG_INPUT_BOARD_CURRENT_GAIN;
+            adc->mux_p     = ANALOG_INPUT_BOARD_LINEAR_MUX_P;
+            adc->mux_n     = ANALOG_INPUT_BOARD_LINEAR_MUX_N;
             break;
 
         case ANALOG_INPUT_TYPE_0_10V:
-            adc->reference                 = SIG24131_REF_INTERNAL_2V5;
-            adc->internal_reference_enable = 1U;
-            adc->gain                      = ANALOG_INPUT_BOARD_VOLTAGE_GAIN;
-            adc->mux_p                     = ANALOG_INPUT_BOARD_LINEAR_MUX_P;
-            adc->mux_n                     = ANALOG_INPUT_BOARD_LINEAR_MUX_N;
+            adc->reference = SIG24131_REF_INTERNAL_2V5;
+            adc->gain      = ANALOG_INPUT_BOARD_VOLTAGE_GAIN;
+            adc->mux_p     = ANALOG_INPUT_BOARD_LINEAR_MUX_P;
+            adc->mux_n     = ANALOG_INPUT_BOARD_LINEAR_MUX_N;
             break;
     }
 }
@@ -144,18 +116,16 @@ static void fill_break_config(sig24131_config_t* adc,
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
-            /* P 相对地单端采样（N 相仅 mux_p=AIN4）；REF_EN=0 不驱动 REFP。 */
-            adc->reference                 = SIG24131_REF_INTERNAL_2V5;
-            adc->internal_reference_enable = 0U;
-            adc->gain                      = SIG24131_GAIN_1;
-            adc->input_buffer_enable       = 1U;
-            adc->mux_p                     = SIG24131_MUX_AIN5;
-            adc->mux_n                     = SIG24131_MUX_AVSS;
+            /* P 相对地单端采样（N 相仅 mux_p=AIN4）。 */
+            adc->reference           = SIG24131_REF_INTERNAL_2V5;
+            adc->gain                = SIG24131_GAIN_1;
+            adc->input_buffer_enable = 1U;
+            adc->mux_p               = SIG24131_MUX_AIN5;
+            adc->mux_n               = SIG24131_MUX_AVSS;
             break;
 
         case ANALOG_INPUT_TYPE_4_20MA:
         case ANALOG_INPUT_TYPE_0_10V:
-
             break;
     }
 }

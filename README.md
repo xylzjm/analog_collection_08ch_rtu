@@ -19,7 +19,7 @@ app_test/               板上应用层逐 AO 隔离测试固件（手册见 app
 - `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`，码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；遥测值即滤波后工程值）。
 - `tests/`：4 个宿主纯逻辑测试可执行，按 `-Suite fast|full` 分层（默认 `fast`；当前两层等价，均为日常门禁）：`test_reg_map`、`test_analog_input_convert`、`test_channel_filter`、`test_channel_filter_disabled`。只链接纯逻辑源码，不链接 QP/C，不含设备假件或 FlashDB 桩。`tests/run_host_tests.ps1` 编译并运行这些纯逻辑测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
 - 板上测试固件：`board_test/` 是驱动层 RTT 命令树固件（SPI/I2C/RS485/TMP75/SIG24131/模拟输入功能六个用例），`app_test/` 是应用层逐 AO 隔离状态机测试固件（含 L2 状态轨迹）；各自的操作手册分别为 `board_test/README.md` 与 `app_test/README.md`。
-- EIDE 构建目标：`prod`（生产固件）、`board_test`、`app_test`；用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
+- EIDE 构建目标：`prod`（生产固件）、`board_test`、`app_test`，以及新板变体 `prod_rev2`、`board_test_rev2`、`app_test_rev2`（`BOARD_HW_REV=2`）；用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
 - `board/`：时钟、外设、SysTick/NVIC 与板级设备对象；不初始化日志、不在 `board_init()` 内打开 FlashDB。
 - `board/ports/`：SEGGER RTT、EasyLogger、FlashDB/FAL、QP 的移植代码。
 - `board/vendor_wk/`：WorkBench 生成代码，保留其原始注释。
@@ -103,10 +103,29 @@ elog_* / FDB_PRINT / printf
   放电），SPI 三线走 CMT8042W0 数字隔离器（9 ns），两者速度差 4 个数量级；
   100 µs 是盖过回弹的实测取值（上板配置写+回读压测 51/51 全过），每帧还比 200 µs 省
   100 µs 给 8×100 Hz 采样留余量；若现场再现滑窗乱码，退回 200 µs。
-- 复位到 `wk_gpio_config()` 之间片选引脚浮空：现电路光耦 LED 灭、输出被 10K 下拉摁低
+- 复位到 `board_pinmap_init()` 之间片选引脚浮空：现电路光耦 LED 灭、输出被 10K 下拉摁低
   = 8 路片选全部有效（共享 MISO 总线争用，台架只贴一片故隐身）。改版换 CS 隔离器时
   必须选默认输出高的型号（非 F 后缀），掉电/复位窗口自动保持不选中。
 - 板级通道数统一在 `board/inc/board_config.h` 定义（`BOARD_CHANNEL_COUNT`；SKU 变体在 `defineList` 中预定义它，取值 1..8，未定义则默认全部板位）；它是“已装配通道数”的唯一名字，板级与应用代码都直接使用它。
+
+### 硬件修订与引脚映射
+
+- `BOARD_HW_REV`（`board/inc/board_config.h`，默认 `1U`）选择板级映射：`1`=旧板（REV1），`2`=新板（REV2）。EIDE 的 `prod`/`board_test`/`app_test` target 定义 `BOARD_HW_REV=1`，`prod_rev2`/`board_test_rev2`/`app_test_rev2` target 定义 `BOARD_HW_REV=2`。
+- `board_pinmap`（`board/inc/board_pinmap.h`、`board/src/board_pinmap.c`）拥有 COM/CV/nCS 与地址拨码输入引脚及丝印标签；`board_pinmap_init()` 在 `wk_gpio_config()` 后使能 GPIOA/B/C/F 时钟，将本修订 COM/CV 复位为低电平、nCS 置高电平（推挽输出、MODERATE、无上下拉），地址拨码输入配置为无上下拉输入。`board/vendor_wk/` 生成代码只保留 I2C_SDA/SCL 与 USART_DE 初始化，不再包含 COM/CV/nCS/SW_ADDR 引脚宏，也不再使能 GPIOB/C/F 时钟。
+- 两版引脚对照（通道号 0 基，格式 COM / CV / nCS）：
+
+| 通道 | REV1 (`BOARD_HW_REV=1`) | REV2 (`BOARD_HW_REV=2`) |
+| --- | --- | --- |
+| 0 | PA4 / PB1 / PB10 | PB3 / PB5 / PB6 |
+| 1 | PB12 / PB14 / PA8 | PC15 / PF0 / PC14 |
+| 2 | PF6 / PB4 / PB9 | PB11 / PF7 / PF6 |
+| 3 | PC15 / PC14 / PB2 | PA12 / PA8 / PB15 |
+| 4 | PA0 / PA3 / PB0 | PB14 / PB13 / PB12 |
+| 5 | PB15 / PA12 / PF7 | PB10 / PB2 / PB1 |
+| 6 | PB6 / PB5 / PB13 | PB0 / PA4 / PA3 |
+| 7 | PF1 / PB11 / PF0 | PF1 / PA15 / PB4 |
+
+- 两版相同：I2C_SDA=PA1、I2C_SCL=PA2、USART_DE=PA11、USART_TX=PA9、USART_RX=PA10、SPI1 SCK/MISO/MOSI=PA5/PA6/PA7、地址拨码输入 PC13/PB8/PB7、SWD PA13/PA14。
 
 ### I2C 软总线
 
@@ -129,10 +148,10 @@ elog_* / FDB_PRINT / printf
 
 - 4-20 mA 采样电阻 200 Ω。
 - 电压/电流前端衰减比 5:1。
-- 内部参考 2.5 V；PT100 采用 1650 Ω 参考电阻和 500 uA 激励电流。
+- TC / 4-20 mA / 0-10 V 参考选择内部 2.5 V 基准（`reference=SIG24131_REF_INTERNAL_2V5`，`internal_reference_enable=0` 保持 REF_EN 关闭、不驱动 REFP 节点）；PT100 采用 1650 Ω 参考电阻和 500 uA 激励电流。
 - 热电偶增益 32，4-20 mA 增益 2，0-10 V 增益 1，PT100 增益 8。
 - 热电偶与 PT100 共用差分对 AIN5/AIN4；4-20 mA 与 0-10 V 使用 AIN0/AVSS。
-- CV/COM 电平按输入类型切换：
+- CV/COM 电平按输入类型切换（实际引脚由 `board_pinmap` 按 `BOARD_HW_REV` 选择）：
   - PT100：COM=0，CV=0
   - 0-10 V：COM=1，CV=0
   - 4-20 mA：COM=1，CV=1
@@ -145,15 +164,15 @@ elog_* / FDB_PRINT / printf
 #### PT100 断线检测（单端共模指纹 v2，2026-12-18 台架定案）
 
 - 旧"测量参考电阻压降"方案废弃：厂家确认 SIG24131 测不了参考端电压（读数 2.496 V 为假值）；旧比例阈值函数与相关常量已清除。
-- 新方案为两发单端对地采样：内部 2.5 V 基准、gain=1、BUF=1（`input_buffer_enable=1`）、IDAC 500 µA×2 与 fast_startup 继承测量配置。P 相对地 `mux_p=AIN5/mux_n=AVSS`，N 相对地 `mux_p=AIN4/mux_n=AVSS`；REF_EN=0（不驱动 REFP 节点，台架实测验证可用，以台架为准）。
-- 台架配置锚（检测相固定 100 Hz）：cfg0=`0x04868B`（BUF=1）；P 相 cfg1=`0x200C5B`；N 相 cfg1=`0x200C4B`；TC 断线 cfg0=`0x0D8800`（fast_startup+vbias+iref+buf+burnout）、cfg1=`0x240C54`（GAIN_16）。
+- 新方案为两发单端对地采样：reference 选择内部 2.5 V、gain=1、BUF=1（`input_buffer_enable=1`）、IDAC 500 µA×2 与 fast_startup 继承测量配置。P 相对地 `mux_p=AIN5/mux_n=AVSS`，N 相对地 `mux_p=AIN4/mux_n=AVSS`；所有输入类型 REF_EN=0（`internal_reference_enable=0`，不驱动 REFP 节点，台架实测验证可用，以台架为准）。
+- 台架配置锚（检测相固定 100 Hz）：cfg0=`0x04868B`（BUF=1）；P 相 cfg1=`0x200C5B`；N 相 cfg1=`0x200C4B`；TC 断线 cfg0=`0x0C8800`（fast_startup+vbias+buf+burnout；bit16 REF_EN=0）、cfg1=`0x240C54`（GAIN_16）。
 - 实测码指纹（健康 400 Ω；BUF=0 台架锚，BUF=1 配置已上板确认）：P=`0x61FBA2`（1.9137 V）、N=`0x53F42B`（1.6397 V）；断 AIN_P：P=`0x7FFFFF`（正饱和）、N≈0.82 V（`0x29FCCF`）；断 AIN_N 对称；断 AIN_REF（回流，含 P+N / P+REF / N+REF / 三线全断）：两脚均 `0x7FFFFF`；元件本体烧断≈断 P。
 - 判据是每脚"饱和/未饱和"二值。阈值是精确 2.2 V（码 `0x70A3D7`，约 7381975），接近健康最坏 `0x61FBA2`（1.914 V）与满量程 `0x7FFFFF`（2.5 V）两端点的中值（真中点 `0x70FDD0`≈2.2069 V）（`analog_input_convert_rtd_wire_saturated()`）；禁止使用 `0x600000`（1.875 V，低于健康读数会误判）。
 - 四态映射（细分对外状态码）：都不饱和→NORMAL；仅 P 饱和→BROKEN_LEAD_P（状态 3）；仅 N 饱和→BROKEN_LEAD_N（状态 4）；两脚都饱和→BROKEN_RETURN（状态 5，含多线全断）。泛型 BROKEN_LEAD 兜底映射状态 3；PT100 泛型 BROKEN 映射状态 7（硬件错误）。
 - 检测分 P/N 两相非阻塞推进：`enable_break_detection()` 写 P 相并返回建立延迟；`check_wire_break()` 第一次读 P 相、写 N 相并返回 `ANALOG_INPUT_PENDING`+`wait_ms`，到期第二次读 N 相并返回最终结果；`disable_break_detection()` 写回测量配置。应用层确认断线时不调用 disable、留在检测态 Broken（Detecting 超状态的锁存子状态）并每 1 s 重检（Broken 到期转 Checking，由 Checking entry 再次 `enable_break_detection` 开始新一轮，PT100 回 P 相、TC 重写检测配置）；恢复健康或检查错误时才 disable 回测量（检查错误先复位 `wire=NORMAL`，disable 成功回测量、失败直接降级 Unconfigured，不经 `DETECT_ABORT_SIG`；见 `docs/ao/channel_ao.md`）。TC/PT100 检测相统一固定 100 Hz（100000 mHz，DR 码 `0x0C`），不再随通道速率。PT100 P/N 两相各按 2 转换建立，每相 settle=20 ms，检测相窗口恒约 40 ms（P/N 两相各 20 ms，不再随通道速率）；TC 检测相固定等待 150 ms（`ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS`，GAIN_16 下约 73 ms 即饱和，150 ms 为实测收紧后的保守值；100 Hz 数据率可保留）。`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），故从进入检测（或重检恢复）到首个测量值：PT100 = 40 ms + 通道 settle、TC = 150 ms + 通道 settle（通道 100 Hz 时 60/170 ms，默认 10 Hz 时 240/350 ms）。
 - 板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认（开路饱和 `0x7FFFFF`→BROKEN，短接 `0x01E0EB`→NORMAL，阈值 `0x500000`）；PT100 100 Hz 检测相与 BUF=1 配置经 burnout 测试确认（全开两相饱和 `0x7FFFFF`→BROKEN_RETURN）。历史 vbias=0 饱和太慢、vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s 太慢，加等待不可行。
 - 失败语义 v3：configure/enable/check 写 N 相/disable 的配置写失败为 fail-stop——`mark_unconfigured()` + phase=IDLE + 返回错误（CONF0 成/CONF1 败无回滚，必须全量 configure 重写）；AO 发布状态 7 并发布 `CFG_APPLIED_SIG {applied=0}` 后降级 Unconfigured，等上位机同值重写重试。check 读原始码失败不改配置，仅 phase=IDLE 并返回错误（AO 发布 7 后调用 disable 写回测量，成功则进 Settling 本轮放弃、下窗口再检，失败则降级 Unconfigured）。
-- 热电偶开路（burnout）机理与判据（2026-12-18 台架实测＋板上两发确认）：检测配置为 vbias=1＋burnout（bcs=1）＋GAIN_16，cfg0=`0x0D8800`（bit19 vbias、bit18 fast_startup、bit16 iref、bit15 buf、bit11 burnout），cfg1=`0x240C54`（100 Hz、gain=16、内部 2.5 V 基准、AIN5/AIN4）。vbias=1 偏置下开路差模稳态≈1.685 V（AIN_P≈3.3 V、AIN_N≈1.625 V），但充电 τ≈0.75 s、自然稳需 2 s+；200 ms 时仅≈0.394 V 仍在爬升，经 GAIN_16 放大后顶满量程、饱和 `0x7FFFFF`（约 73 ms 即达饱和输入 0.156 V），高于阈值 `0x500000`（等效 ADC 输出 1.5625 V／输入 97.66 mV，码=97.66 mV×16/2.5 V×2^23）判 BROKEN。接通热电偶时回路信号为 mV 级（K 型满量程 EMF≈54.9 mV → 输出≈0.878 V → 码≈0x2CF6xx），距阈值 1.78×；AIN_P/AIN_N 短接（模拟健康）实测 raw=`0x01E0EB`（等效输入 2.29 mV，burnout 电流×约 1 kΩ 短接电阻）。阈值到饱和码 1.6×，位于健康上限与开路饱和锚之间，两侧余量充足。gain>2 时器件忽略 BUF 位并强制开启输入缓冲（驱动校验掩码 BUF，实测无害），`input_buffer_enable=1` 的语义保留。历史：vbias=0 虽能饱和但 burnout 小电流充输入电容太慢（20/200 ms 均未到轨）；vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s，加等待不可行，故改为 GAIN_16。设计边界：高阻或半断等非理想开路不保证判出。
+- 热电偶开路（burnout）机理与判据（2026-12-18 台架实测＋板上两发确认）：检测配置为 vbias=1＋burnout（bcs=1）＋GAIN_16，cfg0=`0x0C8800`（bit19 vbias、bit18 fast_startup、bit15 buf、bit11 burnout；bit16 REF_EN=0），cfg1=`0x240C54`（100 Hz、gain=16、reference 选择内部 2.5 V、AIN5/AIN4）。vbias=1 偏置下开路差模稳态≈1.685 V（AIN_P≈3.3 V、AIN_N≈1.625 V），但充电 τ≈0.75 s、自然稳需 2 s+；200 ms 时仅≈0.394 V 仍在爬升，经 GAIN_16 放大后顶满量程、饱和 `0x7FFFFF`（约 73 ms 即达饱和输入 0.156 V），高于阈值 `0x500000`（等效 ADC 输出 1.5625 V／输入 97.66 mV，码=97.66 mV×16/2.5 V×2^23）判 BROKEN。接通热电偶时回路信号为 mV 级（K 型满量程 EMF≈54.9 mV → 输出≈0.878 V → 码≈0x2CF6xx），距阈值 1.78×；AIN_P/AIN_N 短接（模拟健康）实测 raw=`0x01E0EB`（等效输入 2.29 mV，burnout 电流×约 1 kΩ 短接电阻）。阈值到饱和码 1.6×，位于健康上限与开路饱和锚之间，两侧余量充足。gain>2 时器件忽略 BUF 位并强制开启输入缓冲（驱动校验掩码 BUF，实测无害），`input_buffer_enable=1` 的语义保留。历史：vbias=0 虽能饱和但 burnout 小电流充输入电容太慢（20/200 ms 均未到轨）；vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s，加等待不可行，故改为 GAIN_16。设计边界：高阻或半断等非理想开路不保证判出。
 
 ### Modbus RTU
 
@@ -193,9 +212,9 @@ elog_* / FDB_PRINT / printf
 ## 构建
 
 - IDE：EIDE
-- 构建目标：`prod`（生产固件）、`board_test`（驱动测试固件）、`app_test`（应用层逐 AO 隔离测试固件）；用 EIDE 切换 target 后构建/烧录，不手改 `excludeList`
+- 构建目标：`prod`（生产固件）、`board_test`（驱动测试固件）、`app_test`（应用层逐 AO 隔离测试固件），以及对应的 `prod_rev2`/`board_test_rev2`/`app_test_rev2`（新板，`BOARD_HW_REV=2`）；用 EIDE 切换 target 后构建/烧录，不手改 `excludeList`
 - 编译器：ARMCLANG 6，C99，`-O1`（`-O0` 下完整 QP 运行时与 FlashDB KV 层会超出 60 KB Flash；实时 ROM/RAM 占用与余量以链接器输出为准，本文不再维护基线数字；纯逻辑语义由宿主 gcc 测试守护）
 - 运行库：microlib
-- 调试构建定义：`AT32F421C8T7`
+- 调试构建定义：`AT32F421C8T7`；`BOARD_HW_REV` 按 target 选择引脚映射（旧板 1，`*_rev2` 为 2）
 - include 顺序要求：`board/ports/easylogger` 必须早于 `../middleware/EasyLogger/easylogger/inc`
 - 参数分区使用 Flash 尾部 4 KB，下载时**禁止全片擦除**：全片擦除会被设备当作崭新空片（默认表物化、以出厂配置运行、不报故障），已固化的校准参数将不可恢复——校准参数必须由上位机留档，以便误擦后重新下发

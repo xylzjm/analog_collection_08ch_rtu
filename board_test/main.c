@@ -5,8 +5,8 @@
  * 单镜像多用例：命令经 SEGGER RTT 通道 0 收发，运行期字符串全部为英文
  * ASCII。主菜单下执行某个 *_test 命令进入对应子命令上下文，子上下文内
  * 用 help 查看子命令、back 返回主菜单；退出子上下文时统一复位外设与引脚。
- * 初始化路径（RTT、时钟、TMR6 时基）与 app/spi_pin_test.c 一致，另启用
- * 1 ms SysTick 为驱动层 board_tick_get() 的传输超时提供时基。
+ * 初始化路径为 RTT、时钟、TMR6 时基，另启用 1 ms SysTick 为驱动层
+ * board_tick_get() 的传输超时提供时基。
  */
 
 #include "SEGGER_RTT.h"

@@ -7,6 +7,7 @@
  */
 
 #include "board.h"
+#include "board_pinmap.h"
 #include "board_test.h"
 
 #include "SEGGER_RTT.h"
@@ -25,33 +26,6 @@
 /** @brief SPI1 标志等待超时，单位毫秒。 */
 #define SPI_TEST_TIMEOUT_MS 10U
 
-/** @brief 一路片选的 GPIO 绑定与丝印标签。 */
-typedef struct {
-    gpio_type* port;   /**< 片选所在 GPIO 端口。 */
-    uint16_t pin;      /**< 片选引脚掩码。 */
-    char const* label; /**< 丝印标签。 */
-} cs_binding_t;
-
-/* 可选通道随 BOARD_CHANNEL_COUNT 一同编译剔除。 */
-static const cs_binding_t cs_bindings[BOARD_CHANNEL_COUNT] = {
-    {CTRL_nCS_1_GPIO_PORT, CTRL_nCS_1_PIN, "PB10"},
-    {CTRL_nCS_2_GPIO_PORT, CTRL_nCS_2_PIN, "PA8"},
-    {CTRL_nCS_3_GPIO_PORT, CTRL_nCS_3_PIN, "PB9"},
-    {CTRL_nCS_4_GPIO_PORT, CTRL_nCS_4_PIN, "PB2"},
-#if BOARD_CHANNEL_COUNT >= 5U
-    {CTRL_nCS_5_GPIO_PORT, CTRL_nCS_5_PIN, "PB0"},
-#endif
-#if BOARD_CHANNEL_COUNT >= 6U
-    {CTRL_nCS_6_GPIO_PORT, CTRL_nCS_6_PIN, "PF7"},
-#endif
-#if BOARD_CHANNEL_COUNT >= 7U
-    {CTRL_nCS_7_GPIO_PORT, CTRL_nCS_7_PIN, "PB13"},
-#endif
-#if BOARD_CHANNEL_COUNT >= 8U
-    {CTRL_nCS_8_GPIO_PORT, CTRL_nCS_8_PIN, "PF0"},
-#endif
-};
-
 static uint8_t s_ready;
 static uint8_t s_mode;
 static uint8_t s_div;
@@ -65,9 +39,9 @@ static uint8_t pin_read(gpio_type* port, uint16_t pin)
 
 static void cs_write(uint8_t index, uint8_t level)
 {
-    const cs_binding_t* cs;
+    const board_pin_binding_t* cs;
 
-    cs = &cs_bindings[index];
+    cs = board_pinmap_ncs(index);
     if ( level != 0U ) {
         gpio_bits_set(cs->port, cs->pin);
     } else {
@@ -205,14 +179,15 @@ static uint8_t spi_transfer(uint8_t index,
 
 static void spi_pins_status_print(void)
 {
+    const board_pin_binding_t* cs;
     uint8_t i;
 
     (void)SEGGER_RTT_printf(0U, "spi pins: SCK=PA5 MISO=PA6 MOSI=PA7\r\n");
     for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
+        cs = board_pinmap_ncs(i);
         (void)SEGGER_RTT_printf(0U, "  cs%u %s=%u\r\n", (unsigned)i,
-                                cs_bindings[i].label,
-                                (unsigned)pin_read(cs_bindings[i].port,
-                                                   cs_bindings[i].pin));
+                                cs->label,
+                                (unsigned)pin_read(cs->port, cs->pin));
     }
 }
 
@@ -249,13 +224,17 @@ static void spi_run(uint8_t channel)
     } else {
         (void)SEGGER_RTT_printf(0U, "spi timeout\r\n");
     }
-    (void)SEGGER_RTT_printf(0U, "cs_after=%u\r\n",
-                            (unsigned)pin_read(cs_bindings[channel].port,
-                                               cs_bindings[channel].pin));
-    if ( (ok != 0U) && (pin_read(cs_bindings[channel].port, cs_bindings[channel].pin) == 1U) ) {
-        (void)SEGGER_RTT_printf(0U, "spi_test: PASS\r\n");
-    } else {
-        (void)SEGGER_RTT_printf(0U, "spi_test: FAIL\r\n");
+    {
+        const board_pin_binding_t* cs = board_pinmap_ncs(channel);
+
+        (void)SEGGER_RTT_printf(
+            0U, "cs_after=%u\r\n",
+            (unsigned)pin_read(cs->port, cs->pin));
+        if ( (ok != 0U) && (pin_read(cs->port, cs->pin) == 1U) ) {
+            (void)SEGGER_RTT_printf(0U, "spi_test: PASS\r\n");
+        } else {
+            (void)SEGGER_RTT_printf(0U, "spi_test: FAIL\r\n");
+        }
     }
     spi_teardown();
 }
@@ -331,23 +310,27 @@ void spi_test_exec(char* tok[], uint8_t argc)
         }
         ensure_ready();
         if ( all != 0U ) {
+            const board_pin_binding_t* cs;
+
             for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
                 cs_write(i, (uint8_t)level);
             }
             for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
+                cs = board_pinmap_ncs(i);
                 (void)SEGGER_RTT_printf(
-                    0U, "cs%u %s=%u\r\n", (unsigned)i,
-                    cs_bindings[i].label,
-                    (unsigned)pin_read(cs_bindings[i].port,
-                                       cs_bindings[i].pin));
+                    0U, "cs%u %s=%u\r\n", (unsigned)i, cs->label,
+                    (unsigned)pin_read(cs->port, cs->pin));
             }
             return;
         }
-        cs_write(index, (uint8_t)level);
-        (void)SEGGER_RTT_printf(0U, "cs%u %s=%u\r\n", (unsigned)index,
-                                cs_bindings[index].label,
-                                (unsigned)pin_read(cs_bindings[index].port,
-                                                   cs_bindings[index].pin));
+        {
+            const board_pin_binding_t* cs = board_pinmap_ncs(index);
+
+            cs_write(index, (uint8_t)level);
+            (void)SEGGER_RTT_printf(
+                0U, "cs%u %s=%u\r\n", (unsigned)index, cs->label,
+                (unsigned)pin_read(cs->port, cs->pin));
+        }
         return;
     }
     if ( bt_str_eq(tok[0], "xfer") != 0U ) {

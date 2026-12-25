@@ -73,75 +73,26 @@
     </NVIC>
     <GPIO>
         <ShowType>1</ShowType>
-        <Signal SignalName="GPIO_Input" PinName="PC13">
-            <Parameters name="Label" value="SW_ADDR1"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PC14/LEXT_IN">
-            <Parameters name="Label" value="CTRL_CV_4"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PC15/LEXT_OUT">
-            <Parameters name="Label" value="CTRL_COM_4"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PF0/HEXT_IN">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_8"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PF1/HEXT_OUT">
-            <Parameters name="Label" value="CTRL_COM_8"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PA0">
-            <Parameters name="Label" value="CTRL_COM_5"/>
-        </Signal>
         <Signal SignalName="GPIO_Output" PinName="PA1">
             <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="GPIO_Type" value="GPIO_OUTPUT_OPEN_DRAIN"/>
+            <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
             <Parameters name="Label" value="I2C_SDA"/>
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PA2">
             <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
             <Parameters name="GPIO_Type" value="GPIO_OUTPUT_OPEN_DRAIN"/>
+            <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
             <Parameters name="Label" value="I2C_SCL"/>
         </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PA3">
-            <Parameters name="Label" value="CTRL_CV_5"/>
+        <Signal SignalName="SPI1_SCK" PinName="PA5">
+            <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
         </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PA4">
-            <Parameters name="Label" value="CTRL_COM_1"/>
+        <Signal SignalName="SPI1_MISO" PinName="PA6">
+            <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
         </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB0">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_5"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB1">
-            <Parameters name="Label" value="CTRL_CV_1"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB2">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_4"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB10">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_1"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB11">
-            <Parameters name="Label" value="CTRL_CV_8"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB12">
-            <Parameters name="Label" value="CTRL_COM_2"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB13">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_7"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB14">
-            <Parameters name="Label" value="CTRL_CV_2"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB15">
-            <Parameters name="Label" value="CTRL_COM_6"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PA8">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_2"/>
+        <Signal SignalName="SPI1_MOSI" PinName="PA7">
+            <Parameters name="GPIO_DriverCapability" value="GPIO_DRIVE_STRENGTH_STRONGER"/>
         </Signal>
         <Signal SignalName="USART1_TX" PinName="PA9">
             <Parameters name="GPIO_PullType_Set" value="GPIO_PULL_UP"/>
@@ -151,35 +102,6 @@
         </Signal>
         <Signal SignalName="GPIO_Output" PinName="PA11">
             <Parameters name="Label" value="USART_DE"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PA12">
-            <Parameters name="Label" value="CTRL_CV_6"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PF6">
-            <Parameters name="Label" value="CTRL_COM_3"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PF7">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_6"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB4">
-            <Parameters name="Label" value="CTRL_CV_3"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB5">
-            <Parameters name="Label" value="CTRL_CV_7"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB6">
-            <Parameters name="Label" value="CTRL_COM_7"/>
-        </Signal>
-        <Signal SignalName="GPIO_Input" PinName="PB7">
-            <Parameters name="Label" value="SW_ADDR3"/>
-        </Signal>
-        <Signal SignalName="GPIO_Input" PinName="PB8">
-            <Parameters name="Label" value="SW_ADDR2"/>
-        </Signal>
-        <Signal SignalName="GPIO_Output" PinName="PB9">
-            <Parameters name="GPIO_Outputlevel" value="GPIO_OUTPUTLEVEL_HIGH"/>
-            <Parameters name="Label" value="CTRL_nCS_3"/>
         </Signal>
     </GPIO>
     <ClockConfiguration>
@@ -207,43 +129,16 @@
         <systicsel>8</systicsel>
     </ClockConfiguration>
     <PINInfo>
-        <PinSub pinname="PC13" signalname="GPIO_Input" signaltype="3"/>
-        <PinSub pinname="PC14/LEXT_IN" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PC15/LEXT_OUT" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PF0/HEXT_IN" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PF1/HEXT_OUT" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PA0" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PA1" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PA2" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PA3" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PA4" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PA5" signalname="SPI1_SCK" signaltype="2"/>
         <PinSub pinname="PA6" signalname="SPI1_MISO" signaltype="2"/>
         <PinSub pinname="PA7" signalname="SPI1_MOSI" signaltype="2"/>
-        <PinSub pinname="PB0" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB1" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB2" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB10" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB11" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB12" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB13" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB14" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB15" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PA8" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PA9" signalname="USART1_TX" signaltype="2"/>
         <PinSub pinname="PA10" signalname="USART1_RX" signaltype="2"/>
         <PinSub pinname="PA11" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PA12" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PA13" signalname="DEBUG_SWDIO" signaltype="2"/>
-        <PinSub pinname="PF6" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PF7" signalname="GPIO_Output" signaltype="3"/>
         <PinSub pinname="PA14" signalname="DEBUG_SWCLK" signaltype="2"/>
-        <PinSub pinname="PB4" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB5" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB6" signalname="GPIO_Output" signaltype="3"/>
-        <PinSub pinname="PB7" signalname="GPIO_Input" signaltype="3"/>
-        <PinSub pinname="PB8" signalname="GPIO_Input" signaltype="3"/>
-        <PinSub pinname="PB9" signalname="GPIO_Output" signaltype="3"/>
     </PINInfo>
     <ProjectInfomation>
         <ProjectName>vendor_wk</ProjectName>

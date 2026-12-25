@@ -13,8 +13,11 @@
 
 #include "analog_input.h"
 #include "analog_input_board.h"
+#include "analog_input_convert.h"
+#include "board_pinmap.h"
 #include "sig24131_board.h"
 
+#include "wk_gpio.h"
 #include "wk_system.h"
 
 /** @brief 默认采样率 10 Hz 下两次读数的间隔，单位毫秒。 */
@@ -156,6 +159,63 @@ static void ensure_ready(void)
     }
 }
 
+static uint8_t pin_read(gpio_type* port, uint16_t pin)
+{
+    return (gpio_input_data_bit_read(port, pin) != RESET) ? 1U : 0U;
+}
+
+static void pin_write(gpio_type* port, uint16_t pin, uint8_t level)
+{
+    if ( level != 0U ) {
+        gpio_bits_set(port, pin);
+    } else {
+        gpio_bits_reset(port, pin);
+    }
+}
+
+static void analog_sw_exec(char* tok[], uint8_t argc)
+{
+    uint32_t channel;
+    uint32_t com = 0U;
+    uint32_t cv  = 0U;
+    const board_pin_binding_t* com_pin;
+    const board_pin_binding_t* cv_pin;
+
+    if ( (argc != 2U) && (argc != 4U) ) {
+        bt_error_print();
+        return;
+    }
+    if ( (bt_u32_parse(tok[1], &channel) == 0U)
+         || (channel >= BOARD_CHANNEL_COUNT) ) {
+        bt_error_print();
+        return;
+    }
+    if ( argc == 4U ) {
+        if ( (bt_u32_parse(tok[2], &com) == 0U) || (com > 1U)
+             || (bt_u32_parse(tok[3], &cv) == 0U) || (cv > 1U) ) {
+            bt_error_print();
+            return;
+        }
+    }
+
+    ensure_ready();
+    com_pin = board_pinmap_com((uint8_t)channel);
+    cv_pin  = board_pinmap_cv((uint8_t)channel);
+    if ( argc == 4U ) {
+        pin_write(com_pin->port, com_pin->pin, (uint8_t)com);
+        pin_write(cv_pin->port, cv_pin->pin, (uint8_t)cv);
+    }
+    (void)SEGGER_RTT_printf(0U, "ch%u sw: COM=%s(%u) CV=%s(%u)\r\n",
+                            (unsigned)channel,
+                            com_pin->label,
+                            (unsigned)pin_read(com_pin->port, com_pin->pin),
+                            cv_pin->label,
+                            (unsigned)pin_read(cv_pin->port, cv_pin->pin));
+    (void)SEGGER_RTT_printf(
+        0U,
+        "note: manual levels overridden by next cfg/run; back resets them\r\n");
+}
+
 static analog_input_status_t analog_configure_channel(
     uint8_t channel,
     analog_input_type_t type,
@@ -174,6 +234,19 @@ static analog_input_status_t analog_configure_channel(
                                      : ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE;
     config.sample_rate_millihz = 0U;
     return analog_input_configure(object, &config, delay_ms);
+}
+
+static float raw_sensor_value(analog_input_type_t type, int32_t code)
+{
+    float gain;
+
+    if ( type == ANALOG_INPUT_TYPE_PT100 ) {
+        gain = (float)(1UL << ANALOG_INPUT_BOARD_RTD_GAIN);
+        return (float)code / FULL_SCALE_CODE
+               * (2.0f * ANALOG_INPUT_BOARD_RTD_REFERENCE_OHMS) / gain;
+    }
+    gain = (float)(1UL << ANALOG_INPUT_BOARD_THERMOCOUPLE_GAIN);
+    return analog_input_convert_adc_volts(code, gain) * 1000.0f;
 }
 
 static uint8_t report_measurement(uint8_t channel,
@@ -196,6 +269,15 @@ static uint8_t report_measurement(uint8_t channel,
     }
     (void)SEGGER_RTT_printf(0U, "ch%u %s: raw ", (unsigned)channel, tag);
     bt_code_print(code);
+    if ( type == ANALOG_INPUT_TYPE_PT100 ) {
+        (void)SEGGER_RTT_printf(0U, " resistance=");
+        bt_fixed3_print(raw_sensor_value(type, code));
+        (void)SEGGER_RTT_printf(0U, " ohm");
+    } else if ( type == ANALOG_INPUT_TYPE_THERMOCOUPLE ) {
+        (void)SEGGER_RTT_printf(0U, " mv=");
+        bt_fixed3_print(raw_sensor_value(type, code));
+        (void)SEGGER_RTT_printf(0U, " mV");
+    }
     fill_context(&context, type);
     status = analog_input_convert(object, code, &context, &value);
     if ( status == ANALOG_INPUT_OK ) {
@@ -384,6 +466,8 @@ void analog_input_test_help(void)
                             "  run <type> <ch|all>     full flow with setup/teardown\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  status                  print active config state\r\n");
+    (void)SEGGER_RTT_printf(
+        0U, "  sw <ch> [com cv]        read/set COM/CV front-end pins\r\n");
     (void)SEGGER_RTT_printf(0U,
                             "  types: tc pt100 ma (4-20ma) v (0-10v)\r\n");
     (void)SEGGER_RTT_printf(0U,
@@ -484,6 +568,10 @@ void analog_input_test_exec(char* tok[], uint8_t argc)
                                     "configured=1 ch=%u type=%s\r\n",
                                     (unsigned)s_channel, type_name(s_type));
         }
+        return;
+    }
+    if ( bt_str_eq(tok[0], "sw") != 0U ) {
+        analog_sw_exec(tok, argc);
         return;
     }
     bt_unknown_print(tok[0]);

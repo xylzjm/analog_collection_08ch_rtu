@@ -16,7 +16,7 @@
 | --- | --- |
 | 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、正常测量期 3 s 检查、确认断线后锁存检测态并 1 s 重检、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
 | 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM），armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
-| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test`）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 4 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
+| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test` 及 `prod_rev2`/`board_test_rev2`/`app_test_rev2`，`BOARD_HW_REV` 选择旧/新板引脚映射）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 4 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
 
 ### 架构形状的理由（why）
 

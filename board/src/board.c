@@ -13,6 +13,7 @@
 #include "elog.h"
 
 #include "analog_input_board.h"
+#include "board_pinmap.h"
 #include "i2c_soft_board.h"
 #include "sig24131_board.h"
 #include "tmp75_board.h"
@@ -163,6 +164,7 @@ void board_init(void)
 
     /* 先配置 GPIO：总线启动前 DE 必须为低且片选已释放。 */
     wk_gpio_config();
+    board_pinmap_init();
     wk_usart1_init();
     wk_spi1_init();
     wk_tmr14_init();

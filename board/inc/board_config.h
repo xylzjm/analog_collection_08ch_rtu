@@ -53,6 +53,17 @@
 #endif
 
 /**
+ * @brief 硬件修订：1=旧板（REV1），2=新板（REV2）。
+ */
+#ifndef BOARD_HW_REV
+#define BOARD_HW_REV 1U
+#endif
+
+#if ( BOARD_HW_REV != 1U ) && (BOARD_HW_REV != 2U)
+#error BOARD_HW_REV out of range (1..2)
+#endif
+
+/**
  * @brief Modbus RTU 总线波特率，按核心时序计算所假定的值。
  *
  * modbus_slave_board.c 将其提供给从站核心（T3.5 与发送看门狗均由其

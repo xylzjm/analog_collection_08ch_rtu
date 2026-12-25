@@ -2,7 +2,7 @@
 
 `board_test` 是 EIDE 的独立构建目标（target），入口为 `board_test/main.c`。它把全部板级驱动用例编译进同一个镜像：烧录一次后，通过 SEGGER RTT 通道 0 的命令行逐项测试，不再需要为每个驱动单独切换入口并重新烧录。`board_test` 不链接 `app/`、QP、EasyLogger 与 FlashDB；驱动逻辑复用 `board/` 与 `../library` 的现有源码，仅由 `board_test/board_test_support.c` 提供最小板级支撑（1 ms SysTick 节拍、板级临界区符号以及 SPI1 外设/引脚复位）。
 
-运行期全部输出为英文 ASCII，经 RTT Viewer 等工具以通道 0 交互。初始化路径与 `app/spi_pin_test.c` 一致：RTT -> 系统与外设时钟 -> TMR6 时基 -> 板级 GPIO 空闲态，另启用 1 ms SysTick 供驱动层 `board_tick_get()` 超时使用。
+运行期全部输出为英文 ASCII，经 RTT Viewer 等工具以通道 0 交互。初始化路径为：RTT -> 系统与外设时钟 -> TMR6 时基 -> 板级 GPIO 空闲态，另启用 1 ms SysTick 供驱动层 `board_tick_get()` 超时使用。
 
 ## 主菜单命令
 
@@ -142,23 +142,38 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 
 类型与转换上下文（仅用于显示 `value=`，原始码是量测台主输出）：
 
-- `tc`：热电偶类型 K，冷端固定 25.000°C，`value` 单位为 °C；断线检测为 burnout 电流＋vbias=1＋GAIN_16 模式（检测相固定 100 Hz，cfg0=0x0D8800、cfg1=0x240C54；开路饱和 raw=0x7FFFFF，短接 raw≈0x01E0EB，阈值 0x500000/1.5625 V 等效输入 97.66 mV）。
-- `pt100`：比例式三线 PT100，激励 500 uA，`value` 单位为 °C；断线检测为 P/N 单端共地两相（内部 2.5 V 基准、gain=1、BUF=1、IDAC 500 uA×2 与 fast_startup 继承测量配置；P 相 AIN5/AVSS，N 相 AIN4/AVSS，检测相固定 100 Hz：cfg0=0x04868B、cfg1=0x200C5B/0x200C4B；TC 断线 cfg0=0x0D8800、cfg1=0x240C54）。板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认（开路饱和 0x7FFFFF→BROKEN，短接 0x01E0EB→NORMAL，阈值 0x500000）；PT100 100 Hz 检测相与 BUF=1 配置经 burnout 测试确认（全开两相饱和 0x7FFFFF→BROKEN_RETURN）。历史 vbias=0 饱和太慢、vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s 太慢，加等待不可行。
+- `tc`：热电偶类型 K，冷端固定 25.000°C，`value` 单位为 °C；断线检测为 burnout 电流＋vbias=1＋GAIN_16 模式（检测相固定 100 Hz，cfg0=0x0C8800、cfg1=0x240C54；开路饱和 raw=0x7FFFFF，短接 raw≈0x01E0EB，阈值 0x500000/1.5625 V 等效输入 97.66 mV）。
+- `pt100`：比例式三线 PT100，激励 500 uA，`value` 单位为 °C；断线检测为 P/N 单端共地两相（reference 选择内部 2.5 V、gain=1、BUF=1、IDAC 500 uA×2 与 fast_startup 继承测量配置；P 相 AIN5/AVSS，N 相 AIN4/AVSS，检测相固定 100 Hz：cfg0=0x04868B、cfg1=0x200C5B/0x200C4B；TC 断线 cfg0=0x0C8800、cfg1=0x240C54）。板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认（开路饱和 0x7FFFFF→BROKEN，短接 0x01E0EB→NORMAL，阈值 0x500000）；PT100 100 Hz 检测相与 BUF=1 配置经 burnout 测试确认（全开两相饱和 0x7FFFFF→BROKEN_RETURN）。历史 vbias=0 饱和太慢、vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s 太慢，加等待不可行。
 - `ma` / `4-20ma`：4-20 mA 电流输入，PGA 增益 2，`value` 按 4..20 mA 直接显示 mA。
 - `v` / `0-10v`：0-10 V 电压输入，PGA 增益 1，`value` 按 0..10 V 直接显示 V。
-- 校准系数固定为 gain=1、offset=0；转换失败（例如开路导致 PT100 电阻非正）会打印 `convert=ERR_CONVERSION`，但原始码仍会打印。
+- 校准系数固定为 gain=1、offset=0；转换失败（例如开路导致 PT100 电阻非正）会打印 `convert=ERR_CONVERSION`，但原始码与原始电阻/热电势仍会打印。
 
 | 子命令 | 作用 |
 | --- | --- |
 | `cfg <type> <ch>` | 复位该通道 SIG24131、配置类型并等待，随后读 1 次并打印 `measure` 原始码与转换值 |
-| `read [n]` | 保持当前配置，重复读 n 次（默认 1，最大 50，间隔 100 ms），每次打印原始码与转换值 |
+| `read [n]` | 保持当前配置，重复读 n 次（默认 1，最大 50，间隔 100 ms），每次打印原始码与转换值；PT100 额外打印由原始码换算的电阻 `resistance=... ohm`（未做 CVD 温度换算），TC 额外打印由原始码换算的原始热电势 `mv=... mV`（未加冷端补偿） |
 | `burnout` | 对当前 TC/PT100 配置执行检测开/关对比：`measure` -> `break`（PT100 两相 `PENDING` 循环，最终含 `wire=`）-> `restore`；线性类型提示不支持 |
 | `run <type> <ch\|all>` | 自包含流程：setup/复位全部器件 -> 对单通道或全部通道配置、等待并打印（TC/PT100 自动包含 burnout 开/关对比）-> teardown |
 | `status` | 打印当前交互会话是否已配置及通道/类型 |
+| `sw <ch>` | 读取并打印该通道当前前端 `COM`/`CV` 引脚电平（含当前修订的引脚名），如 REV1 `ch0 sw: COM=PA4(1) CV=PB1(0)`、REV2 `ch0 sw: COM=PB3(1) CV=PB5(0)` |
+| `sw <ch> <com> <cv>` | 手动设置该通道前端 `COM`/`CV` 电平（`0`/`1`），写入后回读并打印当前电平；不改变 ADC 配置与当前 `cfg` 会话 |
+
+前端 `COM`/`CV` 电平（`analog_input_configure()` 自动按输入类型设置）：
+
+| 输入类型 | COM | CV |
+| --- | --- | --- |
+| PT100 | 0 | 0 |
+| 热电偶 | 1 | 0 |
+| 0-10 V | 1 | 0 |
+| 4-20 mA | 1 | 1 |
+
+`sw` 打印的引脚名与电平来自共享 `board_pinmap`，随 `BOARD_HW_REV` 变化（REV1 旧板对应 `*` target，REV2 新板对应 `*_rev2` target；完整两版对照见仓库根 `README.md`）。
+
+`cfg` 成功后会话与引脚电平保持；`run` 结束时的 teardown 会把 `COM`/`CV` 恢复为低电平；手动 `sw` 只改引脚电平，下次 `cfg`/`run` 会按类型覆盖，`back` 退出上下文时由 teardown 复位。未建立会话时首次 `sw` 会先执行 setup（配置 GPIO 为推挽输出），不会改变或伪造当前配置状态。
 
 操作步骤与判读（断线阈值定标）：
 
-1. 接线前确认通道与类型对应：热电偶使用差分 AIN5/AIN4 与 burnout；PT100 使用差分与 500 uA 激励/参考电阻；4-20 mA 与 0-10 V 使用 AIN0/AVSS 单端输入。`CV/COM` 前端开关由 `analog_input_configure()` 自动设置，teardown 恢复为低电平。
+1. 接线前确认通道与类型对应：热电偶使用差分 AIN5/AIN4 与 burnout；PT100 使用差分与 500 uA 激励/参考电阻；4-20 mA 与 0-10 V 使用 AIN0/AVSS 单端输入。`CV/COM` 前端开关由 `analog_input_configure()` 自动设置，teardown 恢复为低电平；需要单独检查或强制引脚电平时可使用 `sw` 命令。
 2. 单次量测：`run tc 0` 或 `run pt100 0`。输出顺序为：
    - `ch0 measure: raw dec=... hex=0x... value=...`（关闭 burnout 的正常测量模式原始码）；
    - `ch0 break: raw dec=... hex=0x... [pending wait=... ms | wire=...]`（断线检测模式原始码与判定，`wire` 取 `NORMAL`/`BROKEN`/`BROKEN_LEAD`/`BROKEN_LEAD_P`/`BROKEN_LEAD_N`/`BROKEN_RETURN`）；TC 一次即 `wire=`，PT100 先打印 P 相 `pending wait=... ms`，等待后打印 N 相与最终 `wire=`；
@@ -185,5 +200,5 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 
 ## 构建与烧录提示
 
-- EIDE 中切换到 `board_test` target 构建，输出位于 `build/board_test/`；`prod` 保持生产固件配置，`app_test` 为应用层逐 AO 隔离测试固件。
+- EIDE 中切换到 `board_test`（旧板）或 `board_test_rev2`（新板）target 构建，输出位于对应 `build/<target>/`；`prod`/`prod_rev2` 保持生产固件配置，`app_test`/`app_test_rev2` 为应用层逐 AO 隔离测试固件。
 - 烧录时不要执行整片擦除：Flash 最后 4 KB（`0x0800F000..0x0800FFFF`）是 `fdb_kvdb` 参数分区，整片擦除会清掉已保存的参数与校准数据。

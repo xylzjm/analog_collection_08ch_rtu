@@ -8,6 +8,7 @@
  */
 
 #include "board.h"
+#include "board_pinmap.h"
 #include "board_test.h"
 
 #include "SEGGER_RTT.h"
@@ -65,6 +66,7 @@ void bt_tick_init(void)
 void bt_idle_all(void)
 {
     wk_gpio_config();
+    board_pinmap_init();
 }
 
 void bt_spi_setup(void)

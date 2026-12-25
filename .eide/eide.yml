@@ -113,7 +113,6 @@ virtualFolder:
     - name: app
       files:
         - path: app/main.c
-        - path: app/spi_pin_test.c
         - path: app/reg_map.c
         - path: app/modbus_ao.c
         - path: app/channel_ao.c
@@ -145,6 +144,7 @@ virtualFolder:
     - name: board
       files:
         - path: board/src/analog_input_board.c
+        - path: board/src/board_pinmap.c
         - path: board/src/board.c
         - path: board/src/i2c_soft_board.c
         - path: board/src/tmp75_board.c
@@ -261,6 +261,7 @@ targets:
     cppPreprocessAttrs:
       defineList:
         - AT32F421C8T7
+        - BOARD_HW_REV=1
         - APP_TEST
       incList:
         - .
@@ -289,7 +290,143 @@ targets:
       - <virtual_root>/board/vendor_wk/main.c
       - <virtual_root>/board/vendor_wk/at32f421_int.c
       - <virtual_root>/app/main.c
-      - <virtual_root>/app/spi_pin_test.c
+      - <virtual_root>/board_test/analog_input_test.c
+      - <virtual_root>/board_test/board_test_support.c
+      - <virtual_root>/board_test/board_test_util.c
+      - <virtual_root>/board_test/i2c_test.c
+      - <virtual_root>/board_test/main.c
+      - <virtual_root>/board_test/rs485_test.c
+      - <virtual_root>/board_test/sig24131_test.c
+      - <virtual_root>/board_test/spi_test.c
+      - <virtual_root>/board_test/tmp75_test.c
+    settings:
+      debugger: cortex-debug
+    toolchain: AC6
+    toolchainConfigMap:
+      AC6:
+        archExtensions: ""
+        cpuType: Cortex-M4
+        floatingPointHardware: none
+        options:
+          version: 3
+          afterBuildTasks: []
+          asm-compiler:
+            $use: asm-auto
+          beforeBuildTasks: []
+          c/cpp-compiler:
+            language-c: c99
+            language-cpp: c++98
+            one-elf-section-per-function: true
+            optimization: level-image-size
+            warnings: ac5-like-warnings
+          global:
+            output-debug-info: enable
+            use-microLIB: true
+          linker:
+            $outputTaskExcludes:
+              - .bin
+            misc-controls: --diag_suppress=L6329
+            output-format: elf
+        scatterFilePath: <YOUR_SCATTER_FILE>.sct
+        storageLayout:
+          RAM:
+            - id: 1
+              isChecked: true
+              mem:
+                size: "0x4000"
+                startAddr: "0x20000000"
+              noInit: false
+              tag: IRAM
+          ROM:
+            - id: 1
+              isChecked: true
+              isStartup: true
+              mem:
+                size: "0xF000"
+                startAddr: "0x08000000"
+              tag: IROM
+        useCustomScatterFile: false
+      GCC:
+        archExtensions: ""
+        cpuType: Cortex-M4
+        floatingPointHardware: none
+        options:
+          version: 5
+          afterBuildTasks: []
+          asm-compiler:
+            ASM_FLAGS: ""
+          beforeBuildTasks: []
+          c/cpp-compiler:
+            CXX_FLAGS: ""
+            C_FLAGS: ""
+            language-c: c11
+            language-cpp: c++11
+            one-elf-section-per-data: true
+            one-elf-section-per-function: true
+            optimization: level-debug
+            warnings: all-warnings
+          global:
+            $float-abi-type: hard
+            misc-control: ""
+            not-use-syscalls: true
+            output-debug-info: enable
+            use-newlib-nano: true
+          linker:
+            $outputTaskExcludes:
+              - .bin
+            LD_FLAGS: ""
+            LIB_FLAGS: -lm
+            output-format: elf
+            remove-unused-input-sections: true
+        scatterFilePath: <YOUR_LINKER_SCRIPT>.lds
+        storageLayout:
+          RAM: []
+          ROM: []
+        useCustomScatterFile: true
+    uploadConfigMap:
+      JLink:
+        baseAddr: ""
+        bin: ""
+        cpuInfo:
+          cpuName: AT32F421C8T7
+          vendor: ArteryTek
+        otherCmds: ""
+        proType: 1
+        speed: 8000
+    uploader: JLink
+  app_test_rev2:
+    cppPreprocessAttrs:
+      defineList:
+        - AT32F421C8T7
+        - BOARD_HW_REV=2
+        - APP_TEST
+      incList:
+        - .
+        - .cmsis/include
+        - ../library/device/sig24131/inc
+        - ../library/interface/analog_input
+        - ../middleware/qp/qpc/include
+        - board/inc
+        - ../library/protocol/modbus_slave/inc
+        - board/vendor_wk/project/inc
+        - board/ports/qp
+        - board/ports/easylogger
+        - board/ports/flashdb
+        - board/ports/segger_rtt
+        - ../middleware/EasyLogger/easylogger/inc
+        - ../middleware/RTT/RTT
+        - ../middleware/RTT/Config
+        - ../middleware/FlashDB/inc
+        - ../middleware/FlashDB/port/fal/inc
+        - ../library/device/tmp75/inc
+        - ../library/protocol/i2c_soft/inc
+        - app
+        - app_test
+      libList: []
+    excludeList:
+      - <virtual_root>/board/vendor_wk/main.c
+      - <virtual_root>/board/vendor_wk/at32f421_int.c
+      - <virtual_root>/app/main.c
       - <virtual_root>/board_test/analog_input_test.c
       - <virtual_root>/board_test/board_test_support.c
       - <virtual_root>/board_test/board_test_util.c
@@ -398,6 +535,7 @@ targets:
     cppPreprocessAttrs:
       defineList:
         - AT32F421C8T7
+        - BOARD_HW_REV=1
       incList:
         - .
         - .cmsis/include
@@ -416,7 +554,169 @@ targets:
       - <virtual_root>/board/vendor_wk/main.c
       - <virtual_root>/board/vendor_wk/at32f421_int.c
       - <virtual_root>/app/main.c
-      - <virtual_root>/app/spi_pin_test.c
+      - <virtual_root>/app/reg_map.c
+      - <virtual_root>/app/modbus_ao.c
+      - <virtual_root>/app/channel_ao.c
+      - <virtual_root>/app/channel_filter.c
+      - <virtual_root>/app/cold_junction_ao.c
+      - <virtual_root>/app_test/app_test_menu.c
+      - <virtual_root>/app_test/app_test_trace.c
+      - <virtual_root>/app_test/app_test_util.c
+      - <virtual_root>/app_test/channel_ao_test.c
+      - <virtual_root>/app_test/cold_junction_ao_test.c
+      - <virtual_root>/app_test/main.c
+      - <virtual_root>/app_test/modbus_ao_test.c
+      - <virtual_root>/board/board.c
+      - <virtual_root>/board/modbus_slave_board.c
+      - <virtual_root>/board/ports/qp/qv_port.c
+      - <virtual_root>/board/ports/segger_rtt/segger_rtt_port.c
+      - <virtual_root>/board/ports/easylogger/elog_port.c
+      - <virtual_root>/board/ports/flashdb/fal_flash_at32f421_port.c
+      - <virtual_root>/third_party/qp/qv.c
+      - <virtual_root>/third_party/qp/qstamp.c
+      - <virtual_root>/third_party/qp/qep_hsm.c
+      - <virtual_root>/third_party/qp/qep_msm.c
+      - <virtual_root>/third_party/qp/qf_act.c
+      - <virtual_root>/third_party/qp/qf_actq.c
+      - <virtual_root>/third_party/qp/qf_defer.c
+      - <virtual_root>/third_party/qp/qf_dyn.c
+      - <virtual_root>/third_party/qp/qf_mem.c
+      - <virtual_root>/third_party/qp/qf_ps.c
+      - <virtual_root>/third_party/qp/qf_qact.c
+      - <virtual_root>/third_party/qp/qf_qeq.c
+      - <virtual_root>/third_party/qp/qf_qmact.c
+      - <virtual_root>/third_party/qp/qf_time.c
+      - <virtual_root>/third_party/easylogger/elog.c
+      - <virtual_root>/third_party/easylogger/elog_utils.c
+      - <virtual_root>/third_party/flashdb/fdb.c
+      - <virtual_root>/third_party/flashdb/fdb_utils.c
+      - <virtual_root>/third_party/flashdb/fdb_kvdb.c
+      - <virtual_root>/third_party/flashdb/fal.c
+      - <virtual_root>/third_party/flashdb/fal_flash.c
+      - <virtual_root>/third_party/flashdb/fal_partition.c
+      - <virtual_root>/protocol/modbus_rtu_slave/modbus_slave.c
+      - <virtual_root>/protocol/modbus_rtu_slave/modbus_slave_adu.c
+      - <virtual_root>/protocol/modbus_rtu_slave/modbus_slave_crc.c
+      - <virtual_root>/protocol/modbus_rtu_slave/modbus_slave_function_code.c
+      - <virtual_root>/protocol/modbus_rtu_slave/modbus_slave_rtu.c
+    settings:
+      debugger: cortex-debug
+    toolchain: AC6
+    toolchainConfigMap:
+      AC6:
+        archExtensions: ""
+        cpuType: Cortex-M4
+        floatingPointHardware: none
+        options:
+          version: 3
+          afterBuildTasks: []
+          asm-compiler:
+            $use: asm-auto
+          beforeBuildTasks: []
+          c/cpp-compiler:
+            language-c: c99
+            language-cpp: c++98
+            one-elf-section-per-function: true
+            optimization: level-1
+            warnings: ac5-like-warnings
+          global:
+            output-debug-info: enable
+            use-microLIB: true
+          linker:
+            $outputTaskExcludes:
+              - .bin
+            misc-controls: --diag_suppress=L6329
+            output-format: elf
+        scatterFilePath: <YOUR_SCATTER_FILE>.sct
+        storageLayout:
+          RAM:
+            - id: 1
+              isChecked: true
+              mem:
+                size: "0x4000"
+                startAddr: "0x20000000"
+              noInit: false
+              tag: IRAM
+          ROM:
+            - id: 1
+              isChecked: true
+              isStartup: true
+              mem:
+                size: "0xF000"
+                startAddr: "0x08000000"
+              tag: IROM
+        useCustomScatterFile: false
+      GCC:
+        archExtensions: ""
+        cpuType: Cortex-M4
+        floatingPointHardware: none
+        options:
+          version: 5
+          afterBuildTasks: []
+          asm-compiler:
+            ASM_FLAGS: ""
+          beforeBuildTasks: []
+          c/cpp-compiler:
+            CXX_FLAGS: ""
+            C_FLAGS: ""
+            language-c: c11
+            language-cpp: c++11
+            one-elf-section-per-data: true
+            one-elf-section-per-function: true
+            optimization: level-debug
+            warnings: all-warnings
+          global:
+            $float-abi-type: hard
+            misc-control: ""
+            not-use-syscalls: true
+            output-debug-info: enable
+            use-newlib-nano: true
+          linker:
+            $outputTaskExcludes:
+              - .bin
+            LD_FLAGS: ""
+            LIB_FLAGS: -lm
+            output-format: elf
+            remove-unused-input-sections: true
+        scatterFilePath: <YOUR_LINKER_SCRIPT>.lds
+        storageLayout:
+          RAM: []
+          ROM: []
+        useCustomScatterFile: true
+    uploadConfigMap:
+      JLink:
+        baseAddr: ""
+        bin: ""
+        cpuInfo:
+          cpuName: AT32F421C8T7
+          vendor: ArteryTek
+        otherCmds: ""
+        proType: 1
+        speed: 8000
+    uploader: JLink
+  board_test_rev2:
+    cppPreprocessAttrs:
+      defineList:
+        - AT32F421C8T7
+        - BOARD_HW_REV=2
+      incList:
+        - .
+        - .cmsis/include
+        - ../library/device/sig24131/inc
+        - ../library/interface/analog_input
+        - board/inc
+        - board/vendor_wk/project/inc
+        - board/ports/qp
+        - ../middleware/RTT/RTT
+        - ../middleware/RTT/Config
+        - ../library/device/tmp75/inc
+        - ../library/protocol/i2c_soft/inc
+        - board_test
+      libList: []
+    excludeList:
+      - <virtual_root>/board/vendor_wk/main.c
+      - <virtual_root>/board/vendor_wk/at32f421_int.c
+      - <virtual_root>/app/main.c
       - <virtual_root>/app/reg_map.c
       - <virtual_root>/app/modbus_ao.c
       - <virtual_root>/app/channel_ao.c
@@ -561,6 +861,7 @@ targets:
     cppPreprocessAttrs:
       defineList:
         - AT32F421C8T7
+        - BOARD_HW_REV=1
       incList:
         - .
         - .cmsis/include
@@ -586,7 +887,148 @@ targets:
     excludeList:
       - <virtual_root>/board/vendor_wk/main.c
       - <virtual_root>/board/vendor_wk/at32f421_int.c
-      - <virtual_root>/app/spi_pin_test.c
+      - <virtual_root>/board_test/analog_input_test.c
+      - <virtual_root>/board_test/board_test_support.c
+      - <virtual_root>/board_test/board_test_util.c
+      - <virtual_root>/board_test/i2c_test.c
+      - <virtual_root>/board_test/main.c
+      - <virtual_root>/board_test/rs485_test.c
+      - <virtual_root>/board_test/sig24131_test.c
+      - <virtual_root>/board_test/spi_test.c
+      - <virtual_root>/board_test/tmp75_test.c
+      - <virtual_root>/app_test/app_test_menu.c
+      - <virtual_root>/app_test/app_test_trace.c
+      - <virtual_root>/app_test/app_test_util.c
+      - <virtual_root>/app_test/channel_ao_test.c
+      - <virtual_root>/app_test/cold_junction_ao_test.c
+      - <virtual_root>/app_test/main.c
+      - <virtual_root>/app_test/modbus_ao_test.c
+    settings:
+      debugger: cortex-debug
+    toolchain: AC6
+    toolchainConfigMap:
+      AC6:
+        archExtensions: ""
+        cpuType: Cortex-M4
+        floatingPointHardware: none
+        options:
+          version: 3
+          afterBuildTasks: []
+          asm-compiler:
+            $use: asm-auto
+          beforeBuildTasks: []
+          c/cpp-compiler:
+            language-c: c99
+            language-cpp: c++98
+            one-elf-section-per-function: true
+            optimization: level-1
+            warnings: ac5-like-warnings
+          global:
+            output-debug-info: enable
+            use-microLIB: true
+          linker:
+            $outputTaskExcludes:
+              - .bin
+            misc-controls: --diag_suppress=L6329
+            output-format: elf
+        scatterFilePath: <YOUR_SCATTER_FILE>.sct
+        storageLayout:
+          RAM:
+            - id: 1
+              isChecked: true
+              mem:
+                size: "0x4000"
+                startAddr: "0x20000000"
+              noInit: false
+              tag: IRAM
+          ROM:
+            - id: 1
+              isChecked: true
+              isStartup: true
+              mem:
+                size: "0xF000"
+                startAddr: "0x08000000"
+              tag: IROM
+        useCustomScatterFile: false
+      GCC:
+        archExtensions: ""
+        cpuType: Cortex-M4
+        floatingPointHardware: none
+        options:
+          version: 5
+          afterBuildTasks: []
+          asm-compiler:
+            ASM_FLAGS: ""
+          beforeBuildTasks: []
+          c/cpp-compiler:
+            CXX_FLAGS: ""
+            C_FLAGS: ""
+            language-c: c11
+            language-cpp: c++11
+            one-elf-section-per-data: true
+            one-elf-section-per-function: true
+            optimization: level-debug
+            warnings: all-warnings
+          global:
+            $float-abi-type: hard
+            misc-control: ""
+            not-use-syscalls: true
+            output-debug-info: enable
+            use-newlib-nano: true
+          linker:
+            $outputTaskExcludes:
+              - .bin
+            LD_FLAGS: ""
+            LIB_FLAGS: -lm
+            output-format: elf
+            remove-unused-input-sections: true
+        scatterFilePath: <YOUR_LINKER_SCRIPT>.lds
+        storageLayout:
+          RAM: []
+          ROM: []
+        useCustomScatterFile: true
+    uploadConfigMap:
+      JLink:
+        baseAddr: ""
+        bin: ""
+        cpuInfo:
+          cpuName: AT32F421C8T7
+          vendor: ArteryTek
+        otherCmds: ""
+        proType: 1
+        speed: 8000
+    uploader: JLink
+
+  prod_rev2:
+    cppPreprocessAttrs:
+      defineList:
+        - AT32F421C8T7
+        - BOARD_HW_REV=2
+      incList:
+        - .
+        - .cmsis/include
+        - ../library/device/sig24131/inc
+        - ../library/interface/analog_input
+        - ../middleware/qp/qpc/include
+        - board/inc
+        - ../library/protocol/modbus_slave/inc
+        - board/vendor_wk/project/inc
+        - board/ports/qp
+        - board/ports/easylogger
+        - board/ports/flashdb
+        - board/ports/segger_rtt
+        - ../middleware/EasyLogger/easylogger/inc
+        - ../middleware/RTT/RTT
+        - ../middleware/RTT/Config
+        - ../middleware/FlashDB/inc
+        - ../middleware/FlashDB/port/fal/inc
+        - ../library/device/tmp75/inc
+        - ../library/protocol/i2c_soft/inc
+        - app
+      libList: []
+    excludeList:
+      - <virtual_root>/board/vendor_wk/main.c
+      - <virtual_root>/board/vendor_wk/at32f421_int.c
       - <virtual_root>/board_test/analog_input_test.c
       - <virtual_root>/board_test/board_test_support.c
       - <virtual_root>/board_test/board_test_util.c

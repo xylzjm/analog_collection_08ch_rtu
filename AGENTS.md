@@ -29,10 +29,12 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 - 只能通过 EIDE 构建：VS Code 任务 `build`、`rebuild`、`clean`、`flash`、
   `build and flash`，或使用项目 uid `2b2c107904df4cdb1e97e57d6947db29` 的 EIDE MCP
   工具（`rebuild` 是可靠的全量检查）。
-- EIDE 工程有三个 target：`prod`（生产固件）、`board_test`（板级驱动测试固件）、
-  `app_test`（应用层逐 AO 隔离测试固件）。在 EIDE 中切换 target 后构建/烧录，
-  不再手工改 `excludeList` 切换测试与生产固件；各 target 的宏和编译集在
-  `.eide/eide.yml` 中显式定义。
+- EIDE 工程有六个 target：`prod`（生产固件）、`board_test`（板级驱动测试固件）、
+  `app_test`（应用层逐 AO 隔离测试固件），以及新板变体 `prod_rev2`、
+  `board_test_rev2`、`app_test_rev2`（定义 `BOARD_HW_REV=2`，对应旧板 target
+  定义 `BOARD_HW_REV=1`）。在 EIDE 中切换 target 后构建/烧录，不再手工改
+  `excludeList` 切换测试与生产固件；各 target 的宏和编译集在 `.eide/eide.yml`
+  中显式定义。
 - 构建体积受 60 KB Flash 与 16 KB SRAM 约束。`-O1` 是有意为之：`-O0` 下完整
   QP 运行时加上 FlashDB KV 层会超出 60 KB Flash。ROM 余量是稀缺资源；文档不再
   维护 ROM/RAM 基线数字，实时占用与余量以链接器输出为准，超区由链接器硬门拦截。
@@ -41,10 +43,11 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 - SKU 变体在编译期固定通道数：在 EIDE 预处理器宏（`.eide/eide.yml` 的
   `defineList`）中定义 `BOARD_CHANNEL_COUNT=N`（1..8）；未定义时默认
   全部板位，范围由 `board/inc/board_config.h` 校验。该宏是“已装配通道数”的
-  唯一名字，板级与应用代码共用。当前 `prod`/`board_test` target 的 define 列表只
-  设置了 `AT32F421C8T7`，`app_test` 另加 `APP_TEST`；`QACTIVE_CAN_STOP` 由
-  `board/ports/qp/qp_config.h` 无条件定义（对所有 target 生效）。三个 target 均未
-  定义 `BOARD_CHANNEL_COUNT`，所以默认都是全部 8 个位置。未焊接的位置返回
+  唯一名字，板级与应用代码共用。六个 target 的 define 列表都定义 `AT32F421C8T7`、
+  `BOARD_HW_REV`（旧板 `1`、`*_rev2` `2`），`app_test`/`app_test_rev2` 另加
+  `APP_TEST`；`QACTIVE_CAN_STOP` 由 `board/ports/qp/qp_config.h` 无条件定义（对所有
+  target 生效）。六个 target 均未定义 `BOARD_CHANNEL_COUNT`，所以默认都是全部 8 个
+  位置。未焊接的位置返回
   EX 02（ILLEGAL_DATA_ADDRESS）；KV 键保持
   8 位置布局。宿主纯逻辑测试不覆盖 SKU 变体；验证变体要编译对应固件 target 并在
   目标板上检查未焊接地址。
@@ -55,13 +58,12 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 
 ## 添加源文件
 
-- `.eide/eide.yml` 显式列出每个文件（`srcDirs: []`），三个 target（`prod`/
-  `board_test`/`app_test`）再通过各自的 `excludeList` 选择编译集。新增的 `.c`
-  必须显式注册进工程文件列表（虚拟文件夹）并归入相关 target；否则会被静默地排除
-  在构建之外。在 EIDE UI（或 YAML）中注册后，必须 `eide_reload` 再重新构建。
-- 切换测试/生产固件用 EIDE 的 switch target，不手工改 `excludeList`。
-  `app/spi_pin_test.c` 是历史排障固件，仍保留在工程树中；当前三个 target 都在各自
-  `excludeList` 中排除它（`prod` 不编它）。
+- `.eide/eide.yml` 显式列出每个文件（`srcDirs: []`），六个 target（`prod`/
+  `board_test`/`app_test` 与对应 `*_rev2`）再通过各自的 `excludeList` 选择编译集。
+  新增的 `.c` 必须显式注册进工程文件列表（虚拟文件夹）并归入相关 target；否则会被
+  静默地排除在构建之外。在 EIDE UI（或 YAML）中注册后，必须 `eide_reload` 再重新
+  构建。
+- 切换测试/生产固件或旧板/新板用 EIDE 的 switch target，不手工改 `excludeList`。
 - `incList` 中的包含顺序是有实际作用的：`board/ports/easylogger` 必须排在
   `../middleware/EasyLogger/easylogger/inc` 之前，否则模板 `elog_cfg.h` 会遮蔽
   `board/ports/easylogger/elog_cfg.h`。
@@ -77,6 +79,11 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   以及 TMR6 延时基准都保存在 `.ATWP` 中，因此从它重新生成在结构上就是安全的。无论
   生成的初始化状态如何，板级移植层都拥有自己的外设前置条件（所有权注释见
   `board/src/modbus_slave_board.c`）。
+- 生成代码只拥有 I2C_SDA/SCL 与 USART_DE 初始化，不再包含 COM/CV/nCS/SW_ADDR 宏，
+  也不使能 GPIOB/C/F 时钟；这些引脚（含丝印标签）归 `board_pinmap` 所有，
+  `board_pinmap_init()` 负责 GPIOA/B/C/F 时钟及 COM/CV/nCS/地址拨码输入初始化
+  （`board_init()` 与 board_test 的 `bt_idle_all()` 调用）。`BOARD_HW_REV` 在
+  `board/inc/board_config.h` 定义（1=旧板，2=新板），引脚映射按修订选择。
 - 厂商的 `main.c` 与 `at32f421_int.c` 不属于构建的一部分。入口点是 `app/main.c`；
   中断处理函数位于板级模块中（`SysTick_Handler` 在 `board/src/board.c`，
   `USART1_IRQHandler` / `TMR14_GLOBAL_IRQHandler` 在
@@ -153,7 +160,8 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
 触发表要求时宿主测试全绿＋改动代码符合 `.clang-format`（见「风格」）。
 
 1. 构建：在 EIDE 中切换到对应 target 后 `rebuild`（`prod`/`board_test`/`app_test`
-   按改动范围选择；涉及 `board/` 共享驱动时三个 target 都应构建通过）。
+   及对应 `*_rev2` 按改动范围选择；涉及 `board/` 共享驱动或 `board_pinmap` 时
+   六个 target 都应构建通过）。
 2. 宿主测试：在仓库根目录运行 `pwsh tests/run_host_tests.ps1`
    （`-Suite fast|full` 选层，默认 `fast`；`-KeepExe` 保留可执行文件；`-Clean`
    清空共享对象缓存）。gcc 须在 PATH 上；脚本会回退到

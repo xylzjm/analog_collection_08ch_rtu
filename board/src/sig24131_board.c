@@ -1,5 +1,6 @@
 #include "sig24131_board.h"
 #include "board.h"
+#include "board_pinmap.h"
 
 #include "at32f421_wk_config.h"
 #include "wk_system.h"
@@ -12,32 +13,6 @@
  *  回弹期间芯片 SPI 接口被反复复位，响应位计数错位（读回逐次滑窗乱码）。
  *  位拍实测 100 us 可盖过回弹；上板配置写+回读压测 51/51 全过，取 100 us。 */
 #define CS_SETUP_DELAY_US 100U
-
-/** @brief 一个 SIG24131 器件的片选绑定。 */
-typedef struct {
-    gpio_type* cs_gpio_port;
-    uint16_t cs_pin;
-} cs_binding_t;
-
-/* 可选通道随 BOARD_CHANNEL_COUNT 一同编译剔除。 */
-static const cs_binding_t cs_bindings[BOARD_CHANNEL_COUNT] = {
-    {CTRL_nCS_1_GPIO_PORT, CTRL_nCS_1_PIN},
-    {CTRL_nCS_2_GPIO_PORT, CTRL_nCS_2_PIN},
-    {CTRL_nCS_3_GPIO_PORT, CTRL_nCS_3_PIN},
-    {CTRL_nCS_4_GPIO_PORT, CTRL_nCS_4_PIN},
-#if BOARD_CHANNEL_COUNT >= 5U
-    {CTRL_nCS_5_GPIO_PORT, CTRL_nCS_5_PIN},
-#endif
-#if BOARD_CHANNEL_COUNT >= 6U
-    {CTRL_nCS_6_GPIO_PORT, CTRL_nCS_6_PIN},
-#endif
-#if BOARD_CHANNEL_COUNT >= 7U
-    {CTRL_nCS_7_GPIO_PORT, CTRL_nCS_7_PIN},
-#endif
-#if BOARD_CHANNEL_COUNT >= 8U
-    {CTRL_nCS_8_GPIO_PORT, CTRL_nCS_8_PIN},
-#endif
-};
 
 static sig24131_t devices[BOARD_CHANNEL_COUNT];
 
@@ -112,13 +87,13 @@ static sig24131_status_t spi_transfer(void* ctx,
 
 static sig24131_status_t cs_assert(void* ctx)
 {
-    const cs_binding_t* cs;
+    const board_pin_binding_t* cs;
 
-    cs = (const cs_binding_t*)ctx;
-    if ( cs == NULL || cs->cs_gpio_port == NULL ) {
+    cs = (const board_pin_binding_t*)ctx;
+    if ( cs == NULL || cs->port == NULL ) {
         return SIG24131_ERR_ARG;
     }
-    gpio_bits_reset(cs->cs_gpio_port, cs->cs_pin);
+    gpio_bits_reset(cs->port, cs->pin);
     /* 等片选在芯片脚上真正落下再开时钟（见 CS_SETUP_DELAY_US）。 */
     wk_delay_us(CS_SETUP_DELAY_US);
     return SIG24131_OK;
@@ -126,13 +101,13 @@ static sig24131_status_t cs_assert(void* ctx)
 
 static sig24131_status_t cs_release(void* ctx)
 {
-    const cs_binding_t* cs;
+    const board_pin_binding_t* cs;
 
-    cs = (const cs_binding_t*)ctx;
-    if ( cs == NULL || cs->cs_gpio_port == NULL ) {
+    cs = (const board_pin_binding_t*)ctx;
+    if ( cs == NULL || cs->port == NULL ) {
         return SIG24131_ERR_ARG;
     }
-    gpio_bits_set(cs->cs_gpio_port, cs->cs_pin);
+    gpio_bits_set(cs->port, cs->pin);
     return SIG24131_OK;
 }
 
@@ -145,7 +120,7 @@ sig24131_status_t sig24131_board_ctor(uint8_t channel)
         return SIG24131_ERR_ARG;
     }
 
-    port.ctx          = (void*)&cs_bindings[channel];
+    port.ctx          = (void*)board_pinmap_ncs(channel);
     port.spi_transfer = spi_transfer;
     port.cs_assert    = cs_assert;
     port.cs_release   = cs_release;

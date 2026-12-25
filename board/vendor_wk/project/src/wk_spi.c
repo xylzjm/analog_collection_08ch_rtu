@@ -54,7 +54,7 @@ void wk_spi1_init(void)
 
     /* configure the SCK pin */
     gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE5, GPIO_MUX_0);
-    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
+    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
     gpio_init_struct.gpio_out_type       = GPIO_OUTPUT_PUSH_PULL;
     gpio_init_struct.gpio_mode           = GPIO_MODE_MUX;
     gpio_init_struct.gpio_pins           = GPIO_PINS_5;
@@ -63,7 +63,7 @@ void wk_spi1_init(void)
 
     /* configure the MISO pin */
     gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE6, GPIO_MUX_0);
-    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
+    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
     gpio_init_struct.gpio_out_type       = GPIO_OUTPUT_PUSH_PULL;
     gpio_init_struct.gpio_mode           = GPIO_MODE_MUX;
     gpio_init_struct.gpio_pins           = GPIO_PINS_6;
@@ -72,7 +72,7 @@ void wk_spi1_init(void)
 
     /* configure the MOSI pin */
     gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE7, GPIO_MUX_0);
-    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
+    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
     gpio_init_struct.gpio_out_type       = GPIO_OUTPUT_PUSH_PULL;
     gpio_init_struct.gpio_mode           = GPIO_MODE_MUX;
     gpio_init_struct.gpio_pins           = GPIO_PINS_7;
