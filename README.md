@@ -18,9 +18,9 @@ app_test/               板上应用层逐 AO 隔离测试固件（手册见 app
 
 - `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`，码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；遥测值即滤波后工程值）。
 - `tests/`：4 个宿主纯逻辑测试可执行，按 `-Suite fast|full` 分层（默认 `fast`；当前两层等价，均为日常门禁）：`test_reg_map`、`test_analog_input_convert`、`test_channel_filter`、`test_channel_filter_disabled`。只链接纯逻辑源码，不链接 QP/C，不含设备假件或 FlashDB 桩。`tests/run_host_tests.ps1` 编译并运行这些纯逻辑测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
-- 板上测试固件：`board_test/` 是驱动层 RTT 命令树固件（SPI/I2C/RS485/TMP75/SIG24131/模拟输入功能六个用例），`app_test/` 是应用层逐 AO 隔离状态机测试固件（含 L2 状态轨迹）；各自的操作手册分别为 `board_test/README.md` 与 `app_test/README.md`。
+- 板上测试固件：`board_test/` 是驱动层 RTT 命令树固件（SPI/I2C/RS485/TMP75/SIG24131/模拟输入功能六个用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、不属于六个驱动用例），`app_test/` 是应用层逐 AO 隔离状态机测试固件（含 L2 状态轨迹）；各自的操作手册分别为 `board_test/README.md` 与 `app_test/README.md`。
 - EIDE 构建目标：`prod`（生产固件）、`board_test`、`app_test`，以及新板变体 `prod_rev2`、`board_test_rev2`、`app_test_rev2`（`BOARD_HW_REV=2`）；用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
-- `board/`：时钟、外设、SysTick/NVIC 与板级设备对象；不初始化日志、不在 `board_init()` 内打开 FlashDB。
+- `board/`：时钟、外设、SysTick/NVIC 与板级设备对象，包括地址拨码的硬件适配；不初始化日志、不在 `board_init()` 内打开 FlashDB。
 - `board/ports/`：SEGGER RTT、EasyLogger、FlashDB/FAL、QP 的移植代码。
 - `board/vendor_wk/`：WorkBench 生成代码，保留其原始注释。
 
@@ -30,17 +30,26 @@ app_test/               板上应用层逐 AO 隔离测试固件（手册见 app
 
 ```c
 log_init();     /* SEGGER RTT + EasyLogger */
-board_init();   /* 时钟、外设、板级设备；末尾等 TMP75 首次转换（12-bit 最坏 300 ms） */
+board_init();   /* 板级硬件与驱动对象；末尾等待 TMP75 及拨码 RC 稳定 */
 ```
 
 `board_init()` 只负责板级硬件：
 
 1. 120 MHz 时钟树、Flash 等待周期、外设时钟门控
 2. TMR6 1 MHz 时基
-3. GPIO、USART1、SPI1、TMR14
-4. SIG24131 设备对象构造与上电复位
-5. 软 I2C 总线构造与初始化、TMP75 构造、0x48 探测
-6. analog_input 板级对象构造
+3. `wk_gpio_config()` 与 `board_pinmap_init()`，后者释放片选、配置 DE 低电平和地址拨码输入
+4. USART1、SPI1、TMR14 初始化
+5. SIG24131 设备对象构造与上电复位
+6. 软 I2C 总线构造与初始化、TMP75 构造、0x48 探测
+7. 调用 `dip_switch_board_ctor()` 构造地址拨码 3 路驱动对象；
+   不读 GPIO、不锁存，失败记录 `elog_error`
+8. analog_input 板级对象构造
+9. 等待 `TMP75_SETTLE_WAIT_MS`（300 ms，远大于拨码 RC 的 τ=0.47 ms）；无需额外 5 ms
+
+`main()` 在 `board_init()` 返回后调用
+`dip_switch_read(dip_switch_board_get_device(), &dip_raw)` 一次，将 0..7 的 `dip_code`
+（读取失败为 0）传入 `modbus_ao_ctor()`。AoModbus 只保存该注入值，不访问 GPIO；
+运行期不再采样拨码。
 
 SysTick/NVIC 在 `QF_onStartup()` 配置（SysTick 1 ms、NVIC 优先级），不在 `board_init()` 内。
 
@@ -111,7 +120,7 @@ elog_* / FDB_PRINT / printf
 ### 硬件修订与引脚映射
 
 - `BOARD_HW_REV`（`board/inc/board_config.h`，默认 `1U`）选择板级映射：`1`=旧板（REV1），`2`=新板（REV2）。EIDE 的 `prod`/`board_test`/`app_test` target 定义 `BOARD_HW_REV=1`，`prod_rev2`/`board_test_rev2`/`app_test_rev2` target 定义 `BOARD_HW_REV=2`。
-- `board_pinmap`（`board/inc/board_pinmap.h`、`board/src/board_pinmap.c`）拥有 COM/CV/nCS 与地址拨码输入引脚及丝印标签；`board_pinmap_init()` 在 `wk_gpio_config()` 后使能 GPIOA/B/C/F 时钟，将本修订 COM/CV 复位为低电平、nCS 置高电平（推挽输出、MODERATE、无上下拉），地址拨码输入配置为无上下拉输入。`board/vendor_wk/` 生成代码只保留 I2C_SDA/SCL 与 USART_DE 初始化，不再包含 COM/CV/nCS/SW_ADDR 引脚宏，也不再使能 GPIOB/C/F 时钟。
+- `board_pinmap`（`board/inc/board_pinmap.h`、`board/src/board_pinmap.c`）定义 COM/CV/nCS 与地址拨码输入引脚绑定及对应标签字符串；`board_pinmap_init()` 在 `wk_gpio_config()` 后使能 GPIOA/B/C/F 时钟，将本修订 COM/CV 复位为低电平、nCS 置高电平（推挽输出、MODERATE、无上下拉），地址拨码输入配置为无上下拉输入。`board/vendor_wk/` 生成代码只保留 I2C_SDA/SCL 与 USART_DE 初始化，不再包含 COM/CV/nCS/SW_ADDR 引脚宏，也不再使能 GPIOB/C/F 时钟。
 - 两版引脚对照（通道号 0 基，格式 COM / CV / nCS）：
 
 | 通道 | REV1 (`BOARD_HW_REV=1`) | REV2 (`BOARD_HW_REV=2`) |
@@ -126,6 +135,24 @@ elog_* / FDB_PRINT / printf
 | 7 | PF1 / PB11 / PF0 | PF1 / PA15 / PB4 |
 
 - 两版相同：I2C_SDA=PA1、I2C_SCL=PA2、USART_DE=PA11、USART_TX=PA9、USART_RX=PA10、SPI1 SCK/MISO/MOSI=PA5/PA6/PA7、地址拨码输入 PC13/PB8/PB7、SWD PA13/PA14。
+
+### 地址拨码
+
+- 三路输入为 `SW_ADDR1=PC13`、`SW_ADDR2=PB8`、`SW_ADDR3=PB7`，分别对应拨码码的 bit0、bit1、bit2。每路有外部 4.7 kΩ 上拉到 3V3，并有 100 nF 对地滤波；MCU 侧配置为 `GPIO_MODE_INPUT`、`GPIO_PULL_NONE`，不使用内部上下拉。
+- 拨码闭合（ON）时 GPIO 读低电平，板级软件将其换算为逻辑 1；拨码码为 `bit0 + 2×bit1 + 4×bit2`，范围 0..7。断开时实际引脚电平为 1、逻辑位为 0。
+- `board_pinmap` 是地址拨码引脚绑定与标签字符串的唯一定义处，并提供绑定与实际电平访问接口。
+  `dip_switch_board` 只做驱动适配：`ctor()` 填充 `read_pin` 端口并构造固定 3 路对象，不读 GPIO、
+  不校验绑定；`get_device()` 返回驱动对象。需要码时调用方直接 `dip_switch_read()`，适配器不缓存。
+  `board_pinmap_init()` 只配置输入；RC 稳定等待由调用方负责，构造本身不延时去抖。
+- 生产 `board_init()` 在 `i2c_soft_probe` 之后、`analog_input_board_ctor_all()` 之前调用
+  `dip_switch_board_ctor()`，失败记录 `elog_error`；末尾 `wk_delay_ms(TMP75_SETTLE_WAIT_MS)`
+  （300 ms）让 TMP75 稳定，也覆盖拨码 RC（τ=4.7 kΩ×100 nF=0.47 ms），无需额外 5 ms。
+  随后 `main()` 调用 `dip_switch_read()` 一次，把 `dip_code` 传入 `modbus_ao_ctor()`，早于 AO 启动。
+- `board_test` 的 `bt_idle_all()` 没有 TMP75 的 300 ms 等待，使用文件内局部常量
+  `BT_DIP_SETTLE_WAIT_MS` 等待 5 ms（约 10.6τ），为 `addr` 实时诊断采样等 RC 稳定，
+  再调用 `dip_switch_board_ctor()`；驱动构造不读 GPIO、不锁存。`addr` 直接调用
+  `dip_switch_read(dip_switch_board_get_device(), &raw)`，逐路实际电平使用
+  `board_pinmap_addr_switch_level(index)`，不进行低有效换算或锁存。
 
 ### I2C 软总线
 
@@ -181,9 +208,25 @@ elog_* / FDB_PRINT / printf
 - T3.5 / TX 看门狗：TMR14。
 - RX/TX 缓冲区各 256 B。
 - USART1 与 TMR14 共用优先级 5，不能互相抢占。
-- 板级只拥有一个从站实例，并提供平台半配置（`modbus_slave_board_config()`：端口表、收发缓冲、波特率）；callbacks/identity 由 AoModbus 在 `modbus_ao_ctor()` 构造时补齐，板级不参与组装。
+- 板级只拥有一个从站实例，并提供平台半配置（`modbus_slave_board_config()`：
+  端口表、收发缓冲、波特率）；callbacks/identity 由 AoModbus 在 `modbus_ao_ctor()` 构造时补齐，
+  板级不参与从站核心组装。
+  `dip_switch_board` 只提供驱动对象；组合根采样拨码并以 `dip_code` 注入 AoModbus，AO 不访问 GPIO。
 - 应用必须把 `on_frame_received` 事件接到 `modbus_slave_advance()`，并在自己的上下文中调用。
-- 从站地址由 `callbacks.address` 提供，核心不保存地址。
+- 从站地址由 `callbacks.address` 提供，核心不保存地址。最终线上地址 = `dev/addr` 基址 +
+  组合根上电采样并锁存的拨码码：基址范围 1..240（出厂默认 1），拨码码范围 0..7，因此最终地址
+  始终为 1..247。寄存器 128 与 KV 保存的都是基址；基址写入成功后的本帧仍按旧地址应答，
+  后续帧使用新基址。
+- `callbacks.address` 在库通过帧长度与 CRC 校验后、于 `advance()` 内询问且不缓存。本产品直接用
+  AoModbus 保存的构造时注入 `dip_code` 与当前基址相加，不访问 GPIO。`main()` 每次上电调用
+  `dip_switch_read()` 一次并传入 `dip_code`；运行中拨动拨码不改变线上地址，必须复位或重新上电
+  重新采样。读取失败按码 0，线上地址退化为仅使用基址；若镜像基址非法，则退化为 1。
+  该回退不写存储、不置 b2/b3，故障位不一定能指示，但会造成用户可见的线上地址变化。
+  合法基址 1..240 与 `dip_code` 0..7 由构造契约和驱动固定 3 路位宽保证。
+- 升级迁移提醒：旧固件线上地址就是基址，新固件 = 基址 + 上电采样并锁存的拨码码。已部署设备若
+  拨码非 0，升级后线上地址会整体偏移（例如基址 200、拨码 3，旧地址 200、新地址 203）；即使
+  新地址合法也不会置 b2/b3。升级前需同步更新上位机地址配置，这与 `dev/addr` 旧值 241..247
+  导致的加载失败不同。
 - 临界区使用 board 的可嵌套中断屏蔽，与 QP 的 QF 临界区共享同一个嵌套计数。
 
 ## QP 移植
@@ -213,7 +256,7 @@ elog_* / FDB_PRINT / printf
 
 - IDE：EIDE
 - 构建目标：`prod`（生产固件）、`board_test`（驱动测试固件）、`app_test`（应用层逐 AO 隔离测试固件），以及对应的 `prod_rev2`/`board_test_rev2`/`app_test_rev2`（新板，`BOARD_HW_REV=2`）；用 EIDE 切换 target 后构建/烧录，不手改 `excludeList`
-- 编译器：ARMCLANG 6，C99，`-O1`（`-O0` 下完整 QP 运行时与 FlashDB KV 层会超出 60 KB Flash；实时 ROM/RAM 占用与余量以链接器输出为准，本文不再维护基线数字；纯逻辑语义由宿主 gcc 测试守护）
+- 编译器：ARMCLANG 6，C99；`prod`/`prod_rev2` 与 `board_test`/`board_test_rev2` 使用 `-O1`，`app_test`/`app_test_rev2` 使用 `-Oz`（EIDE `level-image-size`）；`-O0` 下完整 QP 运行时与 FlashDB KV 层会超出 60 KB Flash（实时 ROM/RAM 占用与余量以链接器输出为准，本文不再维护基线数字；纯逻辑语义由宿主 gcc 测试守护）
 - 运行库：microlib
 - 调试构建定义：`AT32F421C8T7`；`BOARD_HW_REV` 按 target 选择引脚映射（旧板 1，`*_rev2` 为 2）
 - include 顺序要求：`board/ports/easylogger` 必须早于 `../middleware/EasyLogger/easylogger/inc`

@@ -70,6 +70,7 @@ virtualFolder:
       files:
         - path: ../library/device/sig24131/src/sig24131.c
         - path: ../library/device/tmp75/src/tmp75.c
+        - path: ../library/device/dip_switch/src/dip_switch.c
       folders: []
     - name: third_party
       files: []
@@ -146,6 +147,7 @@ virtualFolder:
         - path: board/src/analog_input_board.c
         - path: board/src/board_pinmap.c
         - path: board/src/board.c
+        - path: board/src/dip_switch_board.c
         - path: board/src/i2c_soft_board.c
         - path: board/src/tmp75_board.c
         - path: board/src/modbus_slave_board.c
@@ -282,6 +284,7 @@ targets:
         - ../middleware/FlashDB/inc
         - ../middleware/FlashDB/port/fal/inc
         - ../library/device/tmp75/inc
+        - ../library/device/dip_switch/inc
         - ../library/protocol/i2c_soft/inc
         - app
         - app_test
@@ -419,6 +422,7 @@ targets:
         - ../middleware/FlashDB/inc
         - ../middleware/FlashDB/port/fal/inc
         - ../library/device/tmp75/inc
+        - ../library/device/dip_switch/inc
         - ../library/protocol/i2c_soft/inc
         - app
         - app_test
@@ -547,6 +551,7 @@ targets:
         - ../middleware/RTT/RTT
         - ../middleware/RTT/Config
         - ../library/device/tmp75/inc
+        - ../library/device/dip_switch/inc
         - ../library/protocol/i2c_soft/inc
         - board_test
       libList: []
@@ -710,6 +715,7 @@ targets:
         - ../middleware/RTT/RTT
         - ../middleware/RTT/Config
         - ../library/device/tmp75/inc
+        - ../library/device/dip_switch/inc
         - ../library/protocol/i2c_soft/inc
         - board_test
       libList: []
@@ -881,6 +887,7 @@ targets:
         - ../middleware/FlashDB/inc
         - ../middleware/FlashDB/port/fal/inc
         - ../library/device/tmp75/inc
+        - ../library/device/dip_switch/inc
         - ../library/protocol/i2c_soft/inc
         - app
       libList: []
@@ -1023,6 +1030,7 @@ targets:
         - ../middleware/FlashDB/inc
         - ../middleware/FlashDB/port/fal/inc
         - ../library/device/tmp75/inc
+        - ../library/device/dip_switch/inc
         - ../library/protocol/i2c_soft/inc
         - app
       libList: []

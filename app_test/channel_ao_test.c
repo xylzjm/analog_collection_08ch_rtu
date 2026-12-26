@@ -160,12 +160,8 @@ static void ao_exec(char* tok[], uint8_t argc)
         if ( app_test_str_eq(tok[2], "all") != 0U ) {
             for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
                 if ( app_test_str_eq(tok[1], "start") != 0U ) {
-                    if ( channel_started[i] == 0U ) {
-                        start_one(i);
-                    } else {
-                        (void)SEGGER_RTT_printf(
-                            0U, "ch%u already started\r\n", (unsigned)i);
-                    }
+                    /* start_one() 统一处理已启动状态，all 与单通道输出一致。 */
+                    start_one(i);
                 } else if ( channel_started[i] != 0U ) {
                     stop_one(i);
                 }

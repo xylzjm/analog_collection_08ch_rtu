@@ -2,12 +2,18 @@
 
 `board_test` 是 EIDE 的独立构建目标（target），入口为 `board_test/main.c`。它把全部板级驱动用例编译进同一个镜像：烧录一次后，通过 SEGGER RTT 通道 0 的命令行逐项测试，不再需要为每个驱动单独切换入口并重新烧录。`board_test` 不链接 `app/`、QP、EasyLogger 与 FlashDB；驱动逻辑复用 `board/` 与 `../library` 的现有源码，仅由 `board_test/board_test_support.c` 提供最小板级支撑（1 ms SysTick 节拍、板级临界区符号以及 SPI1 外设/引脚复位）。
 
-运行期全部输出为英文 ASCII，经 RTT Viewer 等工具以通道 0 交互。初始化路径为：RTT -> 系统与外设时钟 -> TMR6 时基 -> 板级 GPIO 空闲态，另启用 1 ms SysTick 供驱动层 `board_tick_get()` 超时使用。
+运行期全部输出为英文 ASCII，经 RTT Viewer 等工具以通道 0 交互。初始化路径为：
+RTT -> 系统与外设时钟 -> TMR6 时基 -> 板级 GPIO 空闲态 -> 5 ms RC 稳定等待
+-> 拨码驱动构造（不读 GPIO），另启用 1 ms SysTick 供驱动层 `board_tick_get()` 超时使用。
+board_test 没有 TMP75 的 300 ms 等待，`bt_idle_all()` 用文件内局部常量
+`BT_DIP_SETTLE_WAIT_MS` 等 5 ms（约 10.6τ），为随后 `addr` 的实时诊断采样等 RC 稳定；
+驱动构造本身不读 GPIO、不锁存。
 
 ## 主菜单命令
 
 ```text
 help                         列出主菜单命令
+addr                         实时读取地址拨码引脚电平与原始码
 spi_test                     进入 SPI1 总线层测试
 i2c_test                     进入软件 I2C 总线测试
 rs485_test                   进入 USART1 RS485 帧收发测试
@@ -22,6 +28,29 @@ analog_input_function_test   进入模拟输入功能层测试
 - `back` 退出子上下文，并执行该用例的 teardown（片选拉高、外设反初始化、引脚恢复空闲态）；
 - 未知命令输出 `unknown command: ... (type help)`，参数错误输出 `bad arguments (type help)`；
 - 行缓冲 128 字节，只接受以 CR/LF 结尾的完整行；超长行整体丢弃并报错。
+
+`addr` 是主菜单直接执行的诊断命令，不进入子上下文，原有六个驱动用例的分工不变。
+它调用 `bt_idle_all()` 重新初始化板级 GPIO，按文件内局部常量 `BT_DIP_SETTLE_WAIT_MS`
+等待 5 ms（本路径没有 TMP75 的 300 ms 等待），随后调用 `dip_switch_board_ctor()`。
+构造只填充端口并装配驱动对象，不读 GPIO、不锁存。然后 `addr` 调用
+`dip_switch_read(dip_switch_board_get_device(), &raw)` 实时取原始码，每路实际电平用
+`board_pinmap_addr_switch_level(index)` 读取，标签来自 `board_pinmap_addr_switch(index)`。
+闭合（ON）时实际 `level=0`、逻辑 `bit=1`；断开时 `level=1`、`bit=0`。典型输出如下（三路全断开）：
+
+```text
+SW_ADDR1 PC13 level=1 bit=0
+SW_ADDR2 PB8 level=1 bit=0
+SW_ADDR3 PB7 level=1 bit=0
+addr: code=0 (live)
+```
+
+逐路改变拨码并重复执行 `addr`，`code` 应按 `bit0 + 2×bit1 + 4×bit2` 在 0..7 内实时变化。
+生产 Modbus 地址使用 `main()` 每次上电采样一次并注入 AoModbus 的 `dip_code`；运行中拨动
+拨码不改变线上地址，必须复位或重新上电重新采样。`addr` 用于诊断当前引脚，不锁存任何拨码状态，
+不代表生产上电采样锁存，也不能验证生产固件运行期“拨码不生效”的行为。
+`board_test` 是需经 SWD 烧写的独立测试固件，不属于 `prod`。输出均为英文 ASCII；
+若 `dip_switch_read()` 返回失败，会打印 `addr: read failed (...)`。
+生产 Modbus 地址在拨码采样失败时按码 0，仅用基址（非法基址为 1），不置 b2/b3。
 
 通用约定：
 
@@ -127,12 +156,16 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 | `send <hex>` | 拉高 DE 发送 1..32 字节，等待 TDC 后释放 DE，打印 `tx` 与 `de_after` |
 | `recv [ms]` | 在 DE 为低时接收字节（默认 300 ms，最大 5000 ms，逐字节刷新超时），打印 `rx` 与 `rx_count` |
 | `xfer <hex> [ms]` | `send` 后紧接 `recv`，用于半双工“发一帧收一帧” |
-| `run [hex]` | setup -> 发送默认 Modbus RTU 读帧 `01 03 00 00 00 01 84 0A`（或自定义 hex）-> 释放 DE -> 接收 300 ms -> 检查 DE 已回低 -> teardown |
+| `run [hex]` | setup -> 发送默认 Modbus RTU 读帧 `01 03 00 00 00 01 84 0A`（默认帧不变；首字节 01 仅在线上地址为 1 时有效，其他情况用自定义 hex）-> 释放 DE -> 接收 300 ms -> 检查 DE 已回低 -> teardown |
 
 操作步骤与判读：
 
 1. 用 USB-RS485 转换器（A/B 对应）或回环跳线连接总线；`rs485_test` 后先 `de 1` / `de 0` 用万用表确认 PA11 电平随指令翻转。
-2. `run`：输出 `tx: 01 03 00 00 00 01 84 0A` 与 `send: OK`、`de_after=0`；若接了从站，`rx` 应出现回复帧（默认从站地址 1，读保持寄存器 0）；若做本机/适配器回显测试，`rx` 应回显发送的 8 字节。`rx_count=0` 时固件打印 `no response received (check wiring/DE/peer)`。
+2. `run`：输出 `tx: 01 03 00 00 00 01 84 0A` 与 `send: OK`、`de_after=0`。若接了从站，
+   仅当对端基址为 1 且上电拨码码为 0（线上地址 1）时，默认帧读保持寄存器 0 才应收到回复。
+   拨码非 0 或基址不为 1 时，须用 `xfer <hex>` 把首字节改为实际线上地址并重算 CRC
+   （或按实际地址发帧），否则无响应属正常。若做本机/适配器回显测试，`rx` 应回显发送的 8 字节。
+   `rx_count=0` 时固件打印 `no response received (check wiring/DE/peer)`。
 3. 判读：`send: OK` 只表示 MCU 发送完成且 DE 已释放；总线是否真正有波形/对端是否应答看 `rx` 与逻辑分析仪/转换器。`de_after` 必须为 0，否则判定 `rs485_test: FAIL`。
 4. `xfer 010300000001840A 500` 可自定义帧与等待时间；修改自定义测试时注意接收超时以最后收到的字节为起点刷新。
 
@@ -189,7 +222,9 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 
 ## 典型测试顺序
 
-1. `help` 确认固件运行与 RTT 双向通信正常。
+1. `help` 确认固件运行与 RTT 双向通信正常；用 `addr` 实时确认三路拨码的电平、逻辑位与原始码。
+   该命令属于独立测试固件，不锁存任何拨码状态；生产地址使用组合根上电采样锁存的码，
+   拨码变化需复位或重新上电重新采样后才生效。
 2. `spi_test` -> `run 0`：确认 SPI1 总线与片选基本通路。
 3. `sig24131_test` -> `run 0`：确认 SIG24131 驱动配置写/回读与采样稳定。
 4. `analog_input_function_test`：按 `tc`/`pt100`/`ma`/`v` 分别采集各通道开路/短路/接源码值并对比 burnout。

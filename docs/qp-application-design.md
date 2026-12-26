@@ -14,8 +14,8 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、正常测量期 3 s 检查、确认断线后锁存检测态并 1 s 重检、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
-| 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM），armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
+| 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、正常测量期 3 s 检查、确认断线后锁存检测态并 1 s 重检、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址基址与拨码地址合成）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
+| 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM）；生产目标（`prod`/`prod_rev2`）使用 armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
 | 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test` 及 `prod_rev2`/`board_test_rev2`/`app_test_rev2`，`BOARD_HW_REV` 选择旧/新板引脚映射）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 4 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
 
 ### 架构形状的理由（why）
@@ -59,7 +59,8 @@
 
 寄存器映射/异常码/故障位域/通道状态码见 `modbus_ao.md` §4–§5 与 `channel_ao.md` §3；
 写入=同步固化+写后读回（EX 00 ⟺ 已固化，`modbus_ao.md` §6）；先检后测与改配隔离
-（`channel_ao.md` §6）；启动序 channels→modbus→cold_junction（§8）。
+（`channel_ao.md` §6）；从站线上地址 = 基址 + 组合根上电采样并锁存的拨码码
+（`modbus_ao.md` §2.3）；启动序 channels→modbus→cold_junction（§8）。
 
 ## 2. 需求与可度量约束
 
@@ -70,7 +71,8 @@
 | 最坏突发 | 启动 ≤8×`CONFIG_SET_SIG`；写帧限单通道块（1 帧 1 条配置事件）；测量发布 8×100 Hz = 800 事件/s |
 | 最长 RTC | 通道采样步 ≤ 1 ms；冷端步 ≤ 3 ms；Modbus 读帧 ≤ 0.5 ms；写帧（含同步固化）≤ 30 ms |
 | RAM 预算 | 新增 ≈ 5.2~5.7 KB，目标总占用 ≤ 10/16 KB |
-| 故障与安全 | 故障位域与通道状态实时上报；加载失败不下发不顶替（b2）；固化失败整笔拒绝（EX 04 + b1）；断言 fail-safe 停机留现场 |
+| 故障与安全 | 加载失败不下发不顶替（b2；基址回默认1），固化失败EX04+b1 |
+| 地址与断言 | 拨码采样失败按码0、非法基址为1，不置b2/b3；断言fail-safe停机 |
 
 ## 3. 活动对象划分与职责
 
@@ -91,10 +93,15 @@
 | --- | --- | --- | --- | --- | --- |
 | `AoChannel` ×8 | 该通道采集全生命周期：配置应用、采样滤波（码值中值-3+EMA，`channel_filter` 纯模块）、换算、校准、断线检测循环、通道状态；不变量：测量/断线硬件模式互斥 | 本通道 `analog_input_t` | 2..9 | ≤ 1 ms | 8 路各有速率/模式/故障生命周期 |
 | `AoColdJunction` | 冷端温度供给与有效性；不变量：`CJC_SIG` 每 1 s 心跳（含失败时 invalid） | TMP75 + 软 I2C 总线 | 10 | ≤ 3 ms | 整板唯一 TMP75/I2C 主，多 TC 共享一个冷端源 |
-| `AoModbus` | 协议终结；镜像=已固化配置+各事件最近状态；写事务（校验→同步固化+读回→镜像→发布）；持久化；故障位域合成 | `modbus_slave` 实例（USART1/TMR14 经板级端口）、参数分区（FlashDB `fdb_kvdb`） | 11 | ≤ 30 ms（写帧）/ ≤ 0.5 ms（其余） | 帧事件来自 ISR 需独立队列吸收；EX 04 语义要求固化在写回调返回前完成 |
+| `AoModbus` | 协议、事务、持久化、地址/故障 | 从站核心、分区 | 11 | 见§2 | ISR 队列；同步固化 |
 
-被动模块只有 `reg_map`：纯函数无状态、无独立时限，由 AoModbus 的数据空间回调内联
-调用。曾并列的"被动组件"（配置校验、类型化镜像、写事务、参数存储）已折叠进
+AoModbus 负责协议终结、类型化镜像、写事务、持久化、地址与故障位域合成；写事务校验后
+同步固化并回读，再更新镜像。最长 RTC：写帧（含同步固化）≤30 ms，其余≤0.5 ms。
+帧事件来自 ISR 需独立队列吸收；EX 04 要求同步固化完成后再返回。
+地址合成使用 KV 基址与构造时注入的拨码码：组合根上电采样一次，AoModbus 只保存
+`dip_code`，不访问 GPIO。帧事件来自 ISR 需独立队列吸收；EX 04 要求同步固化完成后再返回。
+`reg_map` 是唯一的被动纯模块：无状态、无独立时限，由 AoModbus 的数据空间回调内联调用。
+曾并列的"被动组件"（配置校验、类型化镜像、写事务、参数存储）已折叠进
 `modbus_ao.c`：它们的接口只是把 AO 字段搬出搬进，独立成组件的代价就是回调网
 （§1 理由 2/3/5）。
 
@@ -165,8 +172,10 @@ static（FlashDB 直连），
 ### 持久化格式（无版本管理）
 
 KV 键 `cfg/ch0`..`cfg/ch7`（值 = `ch_config_t` 本体）、`dev/addr`（值 = u16，
-出厂默认 1，范围 1..247）。加载侧唯一防线是 `config_validate` 语义校验：缺失/损坏/
-非法一律加载失败——不下发、不顶替、报 b2（详见 `modbus_ao.md` §6）。空 flash 首启
+出厂默认 1，基址范围 1..240）。线上从站地址 = 基址 + 组合根上电采样并锁存的 3 位拨码码
+（0..7）。加载侧按
+各键的语义与范围校验：缺失/损坏/非法一律加载失败——通道不下发、不顶替、报 b2；地址
+基址例外地回到默认基址 1 并保留加载失败标志（详见 `modbus_ao.md` §5–§6）。空 flash 首启
 由默认表物化、不报故障；`FDB_KV_AUTO_UPDATE` 保持关闭（防静默补键掩盖损坏）。
 固件出厂即固定，KV 布局仅开发期演进（全片擦除/重下发即足），不设版本字段。
 
@@ -220,10 +229,14 @@ FDB 缓存 1.5~2 KB——加队列 496 B 与事件池 832 B，合计新增 ≈ 5
 
 ```c
 log_init();                       /* RTT + EasyLogger，必须最先 */
-board_init();
+board_init();                    /* 构造驱动；末尾等 TMP75 及拨码 RC 稳定 */
 QF_init(); QActive_psInit(subscrSto, MAX_SIG); QF_poolInit(...);   /* 池A、池B */
+dip_code = 0U; dip_raw = 0U;     /* 在 main() 顶部声明后赋值 */
+if ( dip_switch_read(dip_switch_board_get_device(), &dip_raw) == DIP_SWITCH_OK ) {
+    dip_code = (uint8_t)dip_raw;
+}
 modbus_ao_ctor(&modbus,
-               modbus_slave_board_get(), modbus_slave_board_config());
+               modbus_slave_board_get(), modbus_slave_board_config(), dip_code);
         /* 参数库在 ctor 内打开；回调/身份在 AO 内补齐，一步构造 */
 channel_ao_ctor(...); cold_junction_ao_ctor(...);            /* 设备注入 */
 QActive_start(ch1..ch8);          /* prio 2..9 */
@@ -239,8 +252,15 @@ QF_run();
    `fdb_kvdb` 分区；打开失败 = `store.db_ok=0` → b3、后续提交恒 EX 04（fail-safe）。
 3. prioSpec 一律 `Q_PRIO(prio, 0U)`（QV 无抢占阈值，共享主栈）；SysTick 1 ms 经
    `QTIMEEVT_TICK_X` 接入（`board/src/board.c`）。
-4. `modbus_slave_start()` 在 AoModbus Serving entry 执行；启动前地址已加载完成，
-   不存在地址竞态。
+4. `modbus_slave_start()` 在 AoModbus Serving entry 执行；启动前地址基址已加载完成。
+   生产 `board_init()` 在 `i2c_soft_probe` 后、`analog_input_board_ctor_all()` 前调用
+   `dip_switch_board_ctor()`，只构造驱动对象，不读 GPIO、不校验绑定。
+   末尾 TMP75 的 300 ms 等待覆盖拨码 RC，随后 `main()` 调用 `dip_switch_read()` 一次，
+   把 0..7 的 `dip_code`（失败为 0）注入 `modbus_ao_ctor()`，早于 AO 启动，无需额外 5 ms。
+   board_test 用文件内局部常量 `BT_DIP_SETTLE_WAIT_MS` 等 5 ms，为 addr 实时采样等 RC 稳定。
+   library 在帧通过长度与 CRC 校验后于 `advance()` 内询问 `callbacks.address()` 且不缓存；
+   AoModbus 用当前基址与注入的 `dip_code` 合成线上地址，不访问 GPIO。
+   运行中拨动拨码不生效，必须复位或重新上电重新采样。
 
 停止与故障安全：生产固件无正常停止路径（不调用 `QActive_stop()`）；`app_test` 的
 上下文停止清理语义仅用于测试隔离，上板 stop 实测待做（bring-up 观察项）。断言
@@ -263,10 +283,15 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
   `test_channel_filter_disabled`（同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通
   变体）。只链接纯逻辑源码，不链接 QP/C，不含设备或 FlashDB 假件。
 - 板上测试固件（EIDE 独立 target，用 switch target 构建/烧录）：
-  - `board_test`：驱动层 RTT 命令树六用例（手册 `board_test/README.md`）。
+  - `board_test`：驱动层 RTT 命令树六用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、
+    不属于六个驱动用例（手册 `board_test/README.md`）。
   - `app_test`：应用层逐 AO 隔离状态机测试（L2 轨迹；`modbus_ao_test` 的
     `writetest` 覆盖上板写语义守护；手册 `app_test/README.md`）。
 - 上板验证要点（尚未在硬件收口）：写事务全路径（EX 00=已固化 / 03 整帧拒绝 /
   04+b1；`app_test` 的 `writetest` 提供上板回归）、掉电循环（旧值或新值）、断线码
   （TC 2 / PT100 3、4、5）、冷端失效 ≤3 s（3 拍）内 b0、8×100 Hz 压测低水位、Modbus
-  应答时序、`QActive_stop` 清理语义。
+  应答时序、拨码 RC 等待（生产复用 300 ms、board_test 局部 `BT_DIP_SETTLE_WAIT_MS`=5 ms）、
+  组合根上电采样一次与 `dip_code` 注入、拨码 0..7 与基址合成/边界/旧值大于 240 加载失败，
+  采样失败按码 0 退化基址、运行期拨动地址不变及复位后生效、board_test addr 实时诊断，
+  app_test 每次 enter 重新采样与生产差异、升级地址偏移、`QActive_stop` 清理语义。
+  `writetest` 不覆盖寄存器 128、地址加载故障恢复或拨码采样失败回退。

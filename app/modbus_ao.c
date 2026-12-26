@@ -1,12 +1,13 @@
 /**
  * @file modbus_ao.c
- * @brief Modbus RTU 从站活动对象：镜像、写事务、存储。
+ * @brief Modbus RTU 从站活动对象：镜像、地址合成、写事务、存储。
  *
  * 本 AO 拥有 Modbus 数据空间的类型化镜像、保持寄存器写事务和参数持久化；
  * modbus 核心在本 AO 的执行上下文中直接调用数据空间回调。reg_map 是它
  * 调用的纯线上映射。写事务遵循项目的原子性纪律——校验、带回读校验固化
  * 进 FlashDB 参数数据库、然后才更新镜像——固化成功的通道配置以
- * CONFIG_SET_SIG 发布。
+ * CONFIG_SET_SIG 发布。线上从站地址由已固化基址与组合根上电采样并注入的拨码码合成，
+ * 运行期不访问 GPIO。
  */
 
 #include "modbus_ao.h"
@@ -85,8 +86,13 @@ static const ch_config_t default_ch_cfg = {
     1.0f,                  /**< gain */
 };
 
-/** @brief 出厂默认 Modbus 从站地址。 */
+/** @brief 出厂默认 Modbus 从站地址基址。 */
 static const uint16_t default_dev_addr = REG_MAP_DEFAULT_DEV_ADDR;
+
+Q_ASSERT_STATIC((REG_MAP_DEV_ADDR_MAX + BOARD_ADDR_SWITCH_CODE_MAX)
+                == MODBUS_SLAVE_ADDRESS_MAX);
+Q_ASSERT_STATIC((REG_MAP_DEFAULT_DEV_ADDR >= MODBUS_SLAVE_ADDRESS_MIN)
+                && (REG_MAP_DEFAULT_DEV_ADDR <= REG_MAP_DEV_ADDR_MAX));
 
 /** @brief FlashDB 数据库名（仅用于诊断）。 */
 #define PARAM_DB_NAME "param"
@@ -124,7 +130,7 @@ static const char* key_cfg(uint8_t ch)
     return param_defaults[ch].key;
 }
 
-/** @brief 设备地址行的 KV 键。 */
+/** @brief 设备地址基址行的 KV 键。 */
 static const char* key_addr(void)
 {
     return param_defaults[BOARD_POSITION_COUNT].key;
@@ -164,10 +170,11 @@ static bool param_read(const char* key, void* buf, size_t cap, size_t* stored_le
  * @param len 内容长度，单位字节。
  * @return 仅当存储字节与请求字节相等时返回 COMMIT_OK，否则返回
  *         COMMIT_ERR。
+ * @note 内部调用内容只有通道配置与地址基址，均不大于校验缓冲区。
  */
 static commit_status_t param_commit(const char* key, const void* body, size_t len)
 {
-    uint8_t verify[sizeof(ch_config_t)]; /* 最长的内容 */
+    uint8_t verify[sizeof(ch_config_t)];
     struct fdb_blob blob;
     fdb_err_t st;
     size_t stored_len;
@@ -176,10 +183,8 @@ static commit_status_t param_commit(const char* key, const void* body, size_t le
     /* 供下面的日志行使用；宿主 elog 桩会把它们编译掉。只有回读决定结果。 */
     (void)st;
 
-    /* 比校验缓冲区更长的内容永远无法确认相等。 */
     if ( !param_read(key, verify, sizeof(verify), &stored_len)
          || (stored_len != len)
-         || (len > sizeof(verify))
          || (memcmp(verify, body, len) != 0) ) {
         elog_error("modbus_ao", "commit failed: %s (fdb %d, read back %u)",
                    key, (int)st, (unsigned)stored_len);
@@ -194,10 +199,11 @@ static commit_status_t param_commit(const char* key, const void* body, size_t le
  *
  * @param x 待测值。
  * @return 有限值返回 true，NaN 与正负无穷返回 false。
+ * @note 范围比较对 NaN 为假，也同时排除了正负无穷。
  */
 static bool f32_is_finite(float x)
 {
-    return (x == x) && (x >= -FLT_MAX) && (x <= FLT_MAX);
+    return (x >= -FLT_MAX) && (x <= FLT_MAX);
 }
 
 /**
@@ -206,17 +212,15 @@ static bool f32_is_finite(float x)
  * 校验与归一化是同一次操作，使语义相同的配置始终逐字节相等（save_cfg 中
  * 的变化检查依赖 memcmp）。契约记录在 ch_config_t 上。
  *
- * @param cfg 待校验的配置；仅在成功时写回。
+ * @param cfg 待校验的非空配置；仅在成功时写回。
  * @return 配置有效（且已归一化）时返回 true，必须拒绝时返回 false。
  *         返回 false 时入参保持不变。
+ * @note 内部调用方均传入配置对象地址，不做空指针兜底。
  */
 static bool config_validate(ch_config_t* cfg)
 {
     ch_config_t norm;
 
-    if ( cfg == NULL ) {
-        return false;
-    }
     norm = *cfg;
 
     if ( norm.type > (uint8_t)CH_TYPE_0_10V ) {
@@ -250,10 +254,10 @@ static bool config_validate(ch_config_t* cfg)
     return true;
 }
 
-/** @brief 判断从站地址是否合法（1..247）。 */
+/** @brief 判断从站地址基址是否合法（1..240）。 */
 static bool addr_valid(uint16_t addr)
 {
-    return (addr >= MODBUS_SLAVE_ADDRESS_MIN) && (addr <= MODBUS_SLAVE_ADDRESS_MAX);
+    return (addr >= MODBUS_SLAVE_ADDRESS_MIN) && (addr <= REG_MAP_DEV_ADDR_MAX);
 }
 
 /**
@@ -286,10 +290,10 @@ static bool load_cfg(modbus_ao_t* me, uint8_t ch)
 }
 
 /**
- * @brief 读取从站地址键并检查其范围。
+ * @brief 读取从站地址基址键并检查其范围。
  *
- * @param addr 接收存储的地址。
- * @return 键存在、长度符合预期且为 1..247 时返回 true。
+ * @param addr 接收存储的地址基址。
+ * @return 键存在、长度符合预期且为 1..240 时返回 true。
  */
 static bool load_addr(modbus_ao_t* me, uint16_t* addr)
 {
@@ -316,8 +320,8 @@ static bool load_addr(modbus_ao_t* me, uint16_t* addr)
  * @brief 把所有键加载进镜像与变化检查基准。
  *
  * 缺失、损坏或语义非法的键都算加载失败，绝不以默认值替代：受影响的通道
- * 保持未配置。完全空的存储即出厂首次启动：默认表在构造时已落地，加载
- * 成功。
+ * 保持未配置。地址基址是唯一例外，失败时回到默认基址 1 并保留 addr_ok=0。
+ * 完全空的存储即出厂首次启动：默认表在构造时已落地，加载成功。
  */
 static void load_all(modbus_ao_t* me)
 {
@@ -345,14 +349,16 @@ static void load_all(modbus_ao_t* me)
 /**
  * @brief 同步持久化一个通道配置。
  *
- * 先对镜像做变化检查；值有变化才走 param_commit()（写入 + 回读），由其
- * 决定结果。
+ * 先检查有效标志并做镜像变化检查；标志无效或值有变化才走 param_commit()
+ * （写入 + 回读），由其决定结果。
+ *
+ * @note 调用方经 reg_map_check() 已取得有效的已装配通道号。
  */
 static commit_status_t save_cfg(modbus_ao_t* me,
                                 uint8_t ch,
                                 const ch_config_t* cfg)
 {
-    if ( (ch >= BOARD_CHANNEL_COUNT) || (me->store.db_ok == 0U) ) {
+    if ( me->store.db_ok == 0U ) {
         return COMMIT_ERR;
     }
 
@@ -370,10 +376,14 @@ static commit_status_t save_cfg(modbus_ao_t* me,
     return COMMIT_OK;
 }
 
-/** @brief 同步持久化从站地址（同一纪律）。 */
+/**
+ * @brief 同步持久化从站地址基址；仅 addr_ok 有效且同值时免写。
+ *
+ * @note 调用方 holding_write() 已校验基址范围。
+ */
 static commit_status_t save_addr(modbus_ao_t* me, uint16_t addr)
 {
-    if ( (me->store.db_ok == 0U) || !addr_valid(addr) ) {
+    if ( me->store.db_ok == 0U ) {
         return COMMIT_ERR;
     }
 
@@ -459,13 +469,14 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
     commit_status_t st;
 
     if ( span->kind == REG_SPAN_DEV ) {
-        uint16_t addr = reg_map_dev_decode(buffer);
+        uint16_t addr_base = reg_map_dev_decode(buffer);
 
-        if ( !addr_valid(addr) ) {
+        /* 寄存器 128 与 KV 只保存基址；注入的拨码码在 address() 合成线上地址。 */
+        if ( !addr_valid(addr_base) ) {
             return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
         }
 
-        st = save_addr(me, addr);
+        st = save_addr(me, addr_base);
         if ( st == COMMIT_ERR ) {
             me->store.commit_failed = 1U;
             return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
@@ -473,7 +484,7 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
         if ( st == COMMIT_OK ) {
             me->store.commit_failed = 0U;
         }
-        /* COMMIT_NO_CHANGE：镜像已持有请求的值。 */
+        /* COMMIT_NO_CHANGE：有效镜像已持有请求的值。 */
         return MODBUS_SLAVE_EX_NONE;
     }
 
@@ -539,11 +550,21 @@ static modbus_slave_exception_t holding(void* ctx,
     return MODBUS_SLAVE_EX_NONE;
 }
 
+/**
+ * @brief 合成当前 Modbus 线上从站地址。
+ *
+ * 使用构造时注入的拨码码，运行期不访问 GPIO；基址非法时回退为默认 1。
+ */
 static uint8_t address(void* ctx)
 {
-    modbus_ao_t* me = (modbus_ao_t*)ctx;
+    const modbus_ao_t* me = (const modbus_ao_t*)ctx;
+    uint16_t base         = me->config.addr;
 
-    return (uint8_t)me->config.addr;
+    if ( !addr_valid(base) ) {
+        base = default_dev_addr;
+    }
+
+    return (uint8_t)(base + (uint16_t)me->dip_code);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -640,7 +661,8 @@ static const modbus_slave_identity_t identity = {
 
 void modbus_ao_ctor(modbus_ao_t* me,
                     modbus_slave_t* slave,
-                    const modbus_slave_config_t* slave_cfg)
+                    const modbus_slave_config_t* slave_cfg,
+                    uint8_t dip_code)
 {
     uint8_t ch;
     modbus_slave_config_t config;
@@ -655,6 +677,7 @@ void modbus_ao_ctor(modbus_ao_t* me,
     QActive_ctor(&me->super, Q_STATE_CAST(&modbus_ao_initial));
 
     me->slave               = slave;
+    me->dip_code            = dip_code;
     me->store.db_ok         = 0U;
     me->store.commit_failed = 0U;
     me->config.addr         = REG_MAP_DEFAULT_DEV_ADDR;

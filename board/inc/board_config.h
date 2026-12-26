@@ -64,6 +64,14 @@
 #endif
 
 /**
+ * @brief 地址拨码开关路数；bit0=SW_ADDR1、bit1=SW_ADDR2、bit2=SW_ADDR3。
+ */
+#define BOARD_ADDR_SWITCH_COUNT 3U
+
+/** @brief 地址拨码码的上限（各路闭合对应逻辑 1）。 */
+#define BOARD_ADDR_SWITCH_CODE_MAX ((1U << BOARD_ADDR_SWITCH_COUNT) - 1U)
+
+/**
  * @brief Modbus RTU 总线波特率，按核心时序计算所假定的值。
  *
  * modbus_slave_board.c 将其提供给从站核心（T3.5 与发送看门狗均由其

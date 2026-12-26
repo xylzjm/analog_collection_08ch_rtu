@@ -224,10 +224,8 @@ static analog_input_status_t analog_configure_channel(
     analog_input_config_t config;
     analog_input_t* object;
 
-    object = analog_input_board_get(channel);
-    if ( object == NULL ) {
-        return ANALOG_INPUT_ERR_ARG;
-    }
+    /* 命令入口与全通道循环已验证 channel，板级对象必然存在。 */
+    object                     = analog_input_board_get(channel);
     config.type                = type;
     config.thermocouple_type   = (type == ANALOG_INPUT_TYPE_THERMOCOUPLE)
                                      ? ANALOG_INPUT_THERMOCOUPLE_TYPE_K

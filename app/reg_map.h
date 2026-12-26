@@ -43,8 +43,12 @@ extern "C" {
 /** @brief 输入寄存器总长度（地址 0..26，紧凑无保留占位）。 */
 #define REG_MAP_INPUT_LEN 27U
 
-/** @brief 出厂默认 Modbus 从站地址（单一来源：核心）。 */
+/** @brief 出厂默认 Modbus 从站地址基址（1）。 */
 #define REG_MAP_DEFAULT_DEV_ADDR MODBUS_SLAVE_ADDRESS_MIN
+
+/** @brief 从站地址基址上限；为 3 位拨码保留 0..7 的偏移。 */
+#define REG_MAP_DEV_ADDR_MAX \
+    (MODBUS_SLAVE_ADDRESS_MAX - BOARD_ADDR_SWITCH_CODE_MAX)
 
 /*----------------------------------------------------------------------------*/
 /* 数据空间与跨度                                                             */
@@ -61,7 +65,7 @@ typedef enum {
 /** @brief 跨度种类：驱动编解码派发。 */
 typedef enum {
     REG_SPAN_CH_CFG = 0, /**< 通道配置块（10 个寄存器）。 */
-    REG_SPAN_DEV,        /**< 设备寄存器（从站地址）。 */
+    REG_SPAN_DEV,        /**< 设备寄存器（从站地址基址）。 */
     REG_SPAN_INPUT       /**< 输入区（27 个寄存器连续布局）。 */
 } reg_span_kind_t;
 
@@ -120,11 +124,11 @@ void reg_map_ch_decode(const uint8_t* buf,
 /* 设备寄存器编解码（1 个寄存器）                                             */
 /*----------------------------------------------------------------------------*/
 
-/** @brief 编码从站地址寄存器。 */
+/** @brief 编码从站地址基址寄存器。 */
 void reg_map_dev_encode(uint16_t addr,
                         uint8_t* buf);
 
-/** @brief 解码从站地址寄存器。 */
+/** @brief 解码从站地址基址寄存器。 */
 uint16_t reg_map_dev_decode(const uint8_t* buf);
 
 /*----------------------------------------------------------------------------*/

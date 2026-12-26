@@ -10,6 +10,7 @@
 #include "board.h"
 #include "board_pinmap.h"
 #include "board_test.h"
+#include "dip_switch_board.h"
 
 #include "SEGGER_RTT.h"
 
@@ -30,6 +31,8 @@ uint32_t volatile board_crit_nest;
 #define SPI_MISO_PIN GPIO_PINS_6
 /** @brief SPI1 的 MOSI 引脚（PA7）。 */
 #define SPI_MOSI_PIN GPIO_PINS_7
+/** @brief 为 addr 实时诊断采样等 RC 稳定的时间（5 ms≈10.6τ）。 */
+#define BT_DIP_SETTLE_WAIT_MS 5U
 
 void SysTick_Handler(void)
 {
@@ -65,8 +68,17 @@ void bt_tick_init(void)
 
 void bt_idle_all(void)
 {
+    dip_switch_status_t status;
+
     wk_gpio_config();
     board_pinmap_init();
+    /* ctor 不读 GPIO；5 ms 等待为随后 addr 的实时诊断采样提供 RC 稳定时间。 */
+    wk_delay_ms(BT_DIP_SETTLE_WAIT_MS);
+    status = dip_switch_board_ctor();
+    if ( status != DIP_SWITCH_OK ) {
+        (void)SEGGER_RTT_printf(0U, "dip_switch_board_ctor failed (%d)\r\n",
+                                (int)status);
+    }
 }
 
 void bt_spi_setup(void)

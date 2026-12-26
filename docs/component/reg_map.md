@@ -29,7 +29,7 @@ INPUT）、`reg_span_t`（space/base/n/kind/channel）。一张按 `space` 分�
 - 字段一律枚举类型直用（类型安全、自文档），表在 ROM。几何常量
   （`REG_MAP_CH_CFG_LEN`、`REG_MAP_DEV_BASE`、`REG_MAP_CH_IN_LEN/_STRIDE`、
   `REG_MAP_SYS_BASE`、`REG_MAP_SYS_LEN`、`REG_MAP_INPUT_LEN`、
-  `REG_MAP_DEFAULT_DEV_ADDR`）定义在 `reg_map.h`。
+  `REG_MAP_DEFAULT_DEV_ADDR`、`REG_MAP_DEV_ADDR_MAX`）定义在 `reg_map.h`。
 
 ## 2. 寻址与异常口径
 
@@ -42,7 +42,7 @@ INPUT）、`reg_span_t`（space/base/n/kind/channel）。一张按 `space` 分�
 | --- | --- | --- |
 | 空间无任何跨度（本产品 coil/discrete） | EX 01（ILLEGAL_FUNCTION） | `reg_map_check` |
 | 有跨度但区间不整体落在单跨度内（越界/空档/跨块/SKU 未装配通道区间） | EX 02（ILLEGAL_DATA_ADDRESS） | `reg_map_check` |
-| 命中但写值语义非法 | EX 03 | 写事务（`modbus_ao.c` `config_validate`/`addr_valid`） |
+| 命中但写值语义非法 | EX 03 | 写事务（`modbus_ao.c` `config_validate`/`addr_valid`；地址基址 1..240） |
 | 固化/读回失败 | EX 04 | 写事务（`modbus_ao.c` `save_cfg`/`save_addr`） |
 
 EX 01 口径：空间整体不存在 = 函数不支持（比 EX 02 诚实——不是地址错，是本产品
@@ -56,7 +56,11 @@ EX 01 口径：空间整体不存在 = 函数不支持（比 EX 02 诚实——�
   （10 字 → 类型化）。只管布局：类型码 >10 解码为 0xFF 交给语义校验拒绝；子块写
   的读-改-写（encode(当前) → 帧覆盖 → decode(全块)）由写事务编排，任意单寄存器
   写天然正确。往返无损：`decode(encode(x)) == normalize(x)`。
-- **设备寄存器 codec**：`reg_map_dev_encode/decode`（u16 直通；范围校验归写事务）。
+- **设备寄存器 codec**：`reg_map_dev_encode/decode`（u16 直通；基址范围校验归写事务），
+  线上地址由 AoModbus 以注入的上电采样拨码码合成。生产 `main()` 在 `board_init()` 返回后
+  调用 `dip_switch_read()` 一次并传入 `dip_code`，失败按 0；驱动构造不读 GPIO、不锁存拨码。
+  `board_init()` 末尾 TMP75 的 300 ms 等待覆盖拨码 RC；board_test 用文件内局部常量
+  `BT_DIP_SETTLE_WAIT_MS` 等 5 ms，为 `addr` 实时采样等 RC 稳定。
 - **输入区编码**：`reg_map_input_encode(value, status, cjc_temp, fault_word,
   start, count, buf)`（无写路径）。按绝对地址派发：0..23 为 8 个通道块（每块 3
   寄存器：float32 高/低字 + 状态字），24..25 为冷端温度 float32，26 为故障字；
@@ -72,8 +76,9 @@ EX 01 口径：空间整体不存在 = 函数不支持（比 EX 02 诚实——�
 `modbus_ao.md` §5。
 
 已迁出（勿在此找）：`reg_map_status_t` → `app.h` 的 `ch_status_t`；线位→状态码
-映射 → `channel_ao.c` 的 `wire_status_code()`；从站地址合法性 → `modbus_ao.c` 的
-`addr_valid()`。
+映射 → `channel_ao.c` 的 `wire_status_code()`；从站地址基址合法性与基址+上电采样拨码合成
+→ `modbus_ao.c` 的 `addr_valid()` / `address()`；`dip_code` 由组合根采样一次，
+经 `modbus_ao_ctor()` 注入并保存。`dip_switch_board_get_device()` 仅返回驱动对象。
 
 验证：`tests/test_reg_map.c`（跨度穷举、编解码往返、输入区 0..26 全段/子区间布局、
 规范 NaN 透传、故障字）。

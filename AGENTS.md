@@ -20,8 +20,8 @@ QP/C 8.1.3（QV 内核）。EIDE 是唯一的构建系统——不存在 Makefil
 ## 依赖与工作区
 
 构建会读取既不随仓库提供、也不是子模块的兄弟目录：`../library`（sig24131、
-tmp75、analog_input、i2c_soft、modbus_slave）与 `../middleware`（qp、SEGGER RTT、
-EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了进来；缺少它们什么
+tmp75、dip_switch、analog_input、i2c_soft、modbus_slave）与 `../middleware`（qp、
+SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了进来；缺少它们什么
 都编译不了。它们只是普通目录，不是 git 仓库，因此那里的改动不会被本仓库跟踪。
 
 ## 构建与烧录
@@ -35,9 +35,11 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   定义 `BOARD_HW_REV=1`）。在 EIDE 中切换 target 后构建/烧录，不再手工改
   `excludeList` 切换测试与生产固件；各 target 的宏和编译集在 `.eide/eide.yml`
   中显式定义。
-- 构建体积受 60 KB Flash 与 16 KB SRAM 约束。`-O1` 是有意为之：`-O0` 下完整
-  QP 运行时加上 FlashDB KV 层会超出 60 KB Flash。ROM 余量是稀缺资源；文档不再
-  维护 ROM/RAM 基线数字，实时占用与余量以链接器输出为准，超区由链接器硬门拦截。
+- 构建体积受 60 KB Flash 与 16 KB SRAM 约束。`prod`/`prod_rev2` 与
+  `board_test`/`board_test_rev2` 选择 `-O1`，`app_test`/`app_test_rev2` 选择
+  `-Oz`（EIDE `level-image-size`）；`-O0` 下完整 QP 运行时加上 FlashDB KV 层会超出
+  60 KB Flash。ROM 余量是稀缺资源；文档不再维护 ROM/RAM 基线数字，实时占用与余量以
+  链接器输出为准，超区由链接器硬门拦截。
 - 烧录时绝不要整片擦除：最后 4 KB（`0x0800F000..0x0800FFFF`）存放 `fdb_kvdb`
   参数分区，而 ROM 只链接到 60 KB（`0xF000`）。
 - SKU 变体在编译期固定通道数：在 EIDE 预处理器宏（`.eide/eide.yml` 的
@@ -80,10 +82,17 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   生成的初始化状态如何，板级移植层都拥有自己的外设前置条件（所有权注释见
   `board/src/modbus_slave_board.c`）。
 - 生成代码只拥有 I2C_SDA/SCL 与 USART_DE 初始化，不再包含 COM/CV/nCS/SW_ADDR 宏，
-  也不使能 GPIOB/C/F 时钟；这些引脚（含丝印标签）归 `board_pinmap` 所有，
+  也不使能 GPIOB/C/F 时钟；这些引脚的绑定及对应标签字符串定义在 `board_pinmap`，
   `board_pinmap_init()` 负责 GPIOA/B/C/F 时钟及 COM/CV/nCS/地址拨码输入初始化
-  （`board_init()` 与 board_test 的 `bt_idle_all()` 调用）。`BOARD_HW_REV` 在
-  `board/inc/board_config.h` 定义（1=旧板，2=新板），引脚映射按修订选择。
+  （`board_init()` 与 board_test 的 `bt_idle_all()` 调用），并提供地址拨码绑定与实际
+  电平访问接口；`dip_switch_board` 只做驱动适配：`ctor()` 注入 `read_pin()` 并构造固定 3 路驱动，
+  不访问 GPIO、不校验绑定；`get_device()` 返回驱动对象，需要码时调用方直接 `dip_switch_read()`。
+  `board_init()` 在 `i2c_soft_probe` 之后、`analog_input_board_ctor_all()` 之前调用
+  `dip_switch_board_ctor()`；末尾 `TMP75_SETTLE_WAIT_MS` 的 300 ms 等待同时覆盖拨码 RC，
+  随后 `main()` 首次采样，无需额外 5 ms。board_test 的 `bt_idle_all()` 用文件内局部常量
+  `BT_DIP_SETTLE_WAIT_MS` 等 5 ms（为 addr 实时诊断采样等 RC 稳定）再构造驱动；
+  `addr` 实时读取码并经 `board_pinmap_addr_switch_level()` 显示电平，不锁存。
+  `BOARD_HW_REV` 在 `board/inc/board_config.h` 定义（1=旧板，2=新板），引脚映射按修订选择。
 - 厂商的 `main.c` 与 `at32f421_int.c` 不属于构建的一部分。入口点是 `app/main.c`；
   中断处理函数位于板级模块中（`SysTick_Handler` 在 `board/src/board.c`，
   `USART1_IRQHandler` / `TMR14_GLOBAL_IRQHandler` 在
@@ -101,21 +110,28 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   和 `board_tick_get()` 的唯一节拍源。
 - AoModbus 拥有带类型的 Modbus 镜像、保持寄存器写事务（校验 -> 带回读验证的同步
   提交 -> 镜像 -> 发布）以及持久化。镜像本身就是变更检查快照（没有独立的快照）。
-  故障字：b1 是锁存的写失败；b2/b3 每次读取时由加载结果推导（`store.db_ok` 守卫、
-  SKU 掩码）。
+  线上从站地址 = `dev/addr` 基址（1..240）+ 组合根上电采样并锁存的 3 位拨码码（0..7）；寄存器 128
+  与 KV 只保存基址。`main()` 在 `board_init()` 返回后调用 `dip_switch_read()` 一次，将 0..7 的
+  `dip_code` 注入 `modbus_ao_ctor()`，采样失败传 0；AO 只保存该值，`address()` 直接用
+  `base + dip_code`，不包含 board 头、不访问 GPIO。运行期拨动拨码不生效，必须复位或重新上电。
+  采样失败等效码 0，仅用基址（非法基址为 1），不写存储、不置 b2/b3。故障字：b1 是锁存的写失败；
+  b2/b3 每次读取时由加载结果推导（`store.db_ok` 守卫、SKU 掩码）。
 - 持久化直接在 `modbus_ao.c` 中使用 FlashDB
   （`fdb_kvdb_init`/`fdb_kv_get_blob`/`fdb_kv_set_blob`/`fdb_blob_make`；
   `modbus_ao.c` 是唯一包含 `flashdb.h` 的生产编译单元）。KV schema（键
   `cfg/ch0..7`/`dev/addr`、`fdb_default_kv_node` 行）就在同一个文件里。持久化
-  写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`）在目标板上覆盖；宿主
-  纯逻辑测试不链接 FlashDB，也不再保留设备/存储假件。
+  写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`）在目标板上覆盖，但不覆盖
+  寄存器 128、地址加载故障恢复或拨码采样失败回退；宿主纯逻辑测试不链接 FlashDB，也不再保留
+  设备/存储假件。
 - 应用结果以 `CFG_APPLIED_SIG` 传递（AoChannel 发布，AoModbus 记录
   `config.applied[]`），提交成功的写入直接发布 `CONFIG_SET_SIG`：任何被动模块都
   不会回调活动对象。
-- 活动对象通过构造函数注入获取各自的设备对象（`app/` 内没有板级单例）：`main.c`
-  把板级单例传给通道和冷端构造函数，并把板级的从站存储与平台配置交给
-  `modbus_ao_ctor()`（`modbus_slave_board_get()` / `modbus_slave_board_config()`）。
-  板级只做提供者；AO 负责组装完整配置、构建核心并打开参数数据库。
+- 活动对象通过构造函数注入获取各自的生命周期型设备对象：`main.c` 把板级单例传给通道和
+  冷端构造函数，并把板级的从站存储与平台配置交给 `modbus_ao_ctor()`
+  （`modbus_slave_board_get()` / `modbus_slave_board_config()`）。地址拨码由组合根上电采样
+  一次，经 `dip_code` 构造参数注入 AoModbus；AO 只保存该值，`callbacks.address` 直接
+  合成 `base + dip_code`，不访问 GPIO；AO 内不保存板级单例指针或硬件绑定。板级提供驱动
+  对象与平台配置；AO 负责组装完整配置、构建核心并打开参数数据库。
 - 启动顺序：通道、AoModbus、AoColdJunction。每个需要订阅的 AO 都在自己的初始迁移
   中完成订阅（QP/C 示例风格；`QActive_start()` 在运行 AO 之前完成注册），而启动
   加载（load_all + 发布）在 `QF_run()` 之前、于 AoModbus 的初始迁移内运行。
@@ -136,7 +152,7 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   钩子）。未经用户明示不得新增观测类日志。
 - 参数数据库由 `modbus_ao.c` 拥有。它在单步的 `modbus_ao_ctor()` 中用
   `fdb_kvdb_init()` 打开（在 `QActive_start()`/`QF_run()` 之前）；`main.c` 只移交
-  板级的从站存储和平台半配置。打开失败会让 `store.db_ok = 0`（故障字 b3），之后
+  板级从站存储、平台半配置与上电采样的 `dip_code`。打开失败会让 `store.db_ok = 0`（故障字 b3），之后
   每次提交都以 EX 04 安全失败。
 - 临界区只能通过 `board_critical_enter()` / `board_critical_exit()`
   （`board/inc/board.h`）。嵌套计数器与 QP 共享，QP 通过 `board/src/board.c` 中的
@@ -153,6 +169,25 @@ EasyLogger、flashDB/FAL）。多根工作区文件把这两个目录都加了�
   `wk_usart.c` 初始化字面量必须与之保持一致。
 - USART1 与 TMR14 共享抢占优先级 5，彼此不得互相抢占。Modbus 收/发缓冲区各
   256 B；TMR14 以 10 us 计数。
+
+## 校验纪律（避免过度防御）
+
+- 校验只在真正的边界做一次：外部数据、FlashDB/KV 读入、协议参数与公共回调入参、
+  硬件/驱动返回值与初始化错误、测试命令的用户输入。边界已明确处理的同一条件，不在
+  下游重复判断。
+- 文件内部的 `static` 函数若可由当前调用点证明不变量成立，应信任调用方，不重复做
+  NULL、范围或状态检查，也不为不可达路径添加“万一”分支。用简短契约或注释说明该不变量；
+  编译期关系优先用 `Q_ASSERT_STATIC`，装配缺陷沿用 `Q_ASSERT`/`Q_ERROR`。
+- 依赖 IEEE 有序比较判断 NaN/Inf 的代码，在未重新论证比较语义、编译选项和错误码前，
+  不得启用 fast-math/finite-math 优化。
+- 若违反不变量必须产生产品定义的异常码或安全降级，则保留实际边界的处理，不能为了减少
+  检查而删除恢复路径、故障位或必要日志。例如 `holding_write()` 已校验地址基址范围时，
+  `save_addr()` 不再重复 `addr_valid()`，但仍保留数据库不可用时的 EX 04 路径。
+- 影响协议可达性的最终出口安全兜底必须保留：地址回调保证线上地址为 1..247，组合根拨码采样
+  失败按码 0、非法基址或加载失败按设计回退，b2/b3 与 SKU 掩码语义不变；公共 API 已承诺的
+  NULL/越界返回值及 KV 读入校验也不得删除。
+- 删除任何检查前，先核对全部调用点，证明当前代码路径的值/状态已获保证，且可观察行为、
+  错误码和故障语义不变；无法 100% 证明的检查列为“待定”并报告，不自行删除。
 
 ## 验证改动
 

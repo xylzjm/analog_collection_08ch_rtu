@@ -99,7 +99,7 @@ void bt_fixed3_print(float value);
 /** @brief 配置 1 ms SysTick 节拍，为 board_tick_get() 提供时基。 */
 void bt_tick_init(void);
 
-/** @brief 恢复全部板级 GPIO 空闲态（片选高、DE 低、I2C 高、前端开关复位）。 */
+/** @brief 恢复 GPIO 空闲态，等待 RC 稳定后构造拨码驱动，供随后的实时诊断采样。 */
 void bt_idle_all(void);
 
 /** @brief 初始化 SPI1 与引脚并保持全部片选为高。 */

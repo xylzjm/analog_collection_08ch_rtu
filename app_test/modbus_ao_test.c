@@ -10,6 +10,7 @@
 #include "SEGGER_RTT.h"
 
 #include "app_test_trace.h"
+#include "dip_switch_board.h"
 #include "modbus_ao.h"
 #include "modbus_slave.h"
 #include "modbus_slave_board.h"
@@ -339,6 +340,7 @@ static void status_exec(char* tok[], uint8_t argc)
     const modbus_slave_callbacks_t* cb;
     uint8_t reg[2];
     uint16_t fault;
+    uint8_t current_addr;
 
     if ( argc != 1U ) {
         app_test_error_print();
@@ -351,11 +353,14 @@ static void status_exec(char* tok[], uint8_t argc)
          == MODBUS_SLAVE_EX_NONE ) {
         fault = modbus_slave_get_u16(reg);
     }
+    current_addr = modbus_slave_get_address(modbus.slave);
     (void)SEGGER_RTT_printf(
-        0U, "modbus: db_ok=%u commit_failed=%u addr=%u addr_ok=%u fault=0x%04X\r\n",
+        0U,
+        "modbus: db_ok=%u commit_failed=%u addr_base=%u addr=%u "
+        "addr_ok=%u fault=0x%04X\r\n",
         (unsigned)modbus.store.db_ok, (unsigned)modbus.store.commit_failed,
-        (unsigned)modbus.config.addr, (unsigned)modbus.config.addr_ok,
-        (unsigned)fault);
+        (unsigned)modbus.config.addr, (unsigned)current_addr,
+        (unsigned)modbus.config.addr_ok, (unsigned)fault);
     (void)tok;
 }
 
@@ -379,8 +384,8 @@ void modbus_ao_test_help(void)
                             "  dump <ch>             read/print channel config\r\n");
     (void)SEGGER_RTT_printf(
         0U, "  input <ch>            read/print channel input registers\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  status                print AO/storage status\r\n");
+    (void)SEGGER_RTT_printf(
+        0U, "  status                print status, address base and online address\r\n");
     (void)SEGGER_RTT_printf(
         0U, "  writetest             config write/readback checks + restore\r\n");
 }
@@ -433,18 +438,30 @@ void modbus_ao_test_exec(char* tok[], uint8_t argc)
     app_test_unknown_print(tok[0]);
 }
 
+/** @brief 重新构造并启动 AoModbus；每次进入上下文重新采样一次拨码。 */
 void modbus_ao_test_enter(void)
 {
+    uint8_t dip_code;
+    uint16_t dip_raw;
+
+    /* 板上测试每次进入重新采样；生产组合根仅在每次上电时采样一次。 */
+    dip_code = 0U;
+    dip_raw  = 0U;
+    if ( dip_switch_read(dip_switch_board_get_device(), &dip_raw) == DIP_SWITCH_OK ) {
+        dip_code = (uint8_t)dip_raw;
+    }
     modbus_ao_ctor(&modbus, modbus_slave_board_get(),
-                   modbus_slave_board_config());
+                   modbus_slave_board_config(), dip_code);
     app_test_trace_install(&modbus.super, &hook, "modbus", NULL, "serving");
     QActive_start(&modbus.super, Q_PRIO(APP_PRIO_MODBUS, 0U),
                   modbus_queue, MODBUS_AO_QUEUE_LEN,
                   (void*)0, 0U, (void*)0);
     started = 1U;
     (void)SEGGER_RTT_printf(
-        0U, "modbus_ao_test: AoModbus started db_ok=%u addr=%u\r\n",
-        (unsigned)modbus.store.db_ok, (unsigned)modbus.config.addr);
+        0U,
+        "modbus_ao_test: AoModbus started db_ok=%u addr_base=%u addr=%u\r\n",
+        (unsigned)modbus.store.db_ok, (unsigned)modbus.config.addr,
+        (unsigned)modbus_slave_get_address(modbus.slave));
 }
 
 void modbus_ao_test_leave(void)

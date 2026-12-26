@@ -52,7 +52,7 @@ static QF_MPOOL_EL(config_set_evt_t) pool_b[APP_POOL_B_BLOCK_NUM];
 int main(void)
 {
     log_init();
-    board_init();
+    board_init(); /* 完成驱动对象构造，末尾等待 TMP75 与拨码 RC 稳定 */
 
     QF_init();
     QActive_psInit(subscrSto, MAX_SIG);

@@ -14,6 +14,7 @@
 
 #include "analog_input_board.h"
 #include "board_pinmap.h"
+#include "dip_switch_board.h"
 #include "i2c_soft_board.h"
 #include "sig24131_board.h"
 #include "tmp75_board.h"
@@ -154,6 +155,7 @@ void board_init(void)
     analog_input_status_t analog_status;
     i2c_soft_status_t i2c_status;
     tmp75_status_t tmp75_status;
+    dip_switch_status_t dip_status;
 
     /* 必须先配置时钟与 Flash 等待周期。 */
     wk_system_clock_config();
@@ -162,7 +164,7 @@ void board_init(void)
     /* wk_delay_us/ms 与 SIG24131 复位等待都依赖该时基。 */
     wk_timebase_init();
 
-    /* 先配置 GPIO：总线启动前 DE 必须为低且片选已释放。 */
+    /* 先配置 GPIO：DE 为低且片选已释放；地址拨码配置为输入。 */
     wk_gpio_config();
     board_pinmap_init();
     wk_usart1_init();
@@ -207,6 +209,12 @@ void board_init(void)
         }
     }
 
+    /* 驱动构造不读取 GPIO；末尾稳定等待后由组合根采样拨码。 */
+    dip_status = dip_switch_board_ctor();
+    if ( dip_status != DIP_SWITCH_OK ) {
+        elog_error("board", "dip_switch_board_ctor failed (%d)", (int)dip_status);
+    }
+
     /* 仅完成构造；各通道由应用层配置。 */
     analog_status = analog_input_board_ctor_all();
     if ( analog_status != ANALOG_INPUT_OK ) {
@@ -214,5 +222,6 @@ void board_init(void)
                    (int)analog_status);
     }
 
+    /* TMP75 上电稳定；该等待也覆盖随后 main() 首次采样拨码所需的 RC 稳定时间。 */
     wk_delay_ms(TMP75_SETTLE_WAIT_MS);
 }

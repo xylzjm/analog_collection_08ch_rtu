@@ -170,6 +170,8 @@ static sig24131_status_t sig_reg_transact(sig24131_t* dev,
  *
  * 原始写不经过 sig24131_config_t：之后任何重配置（write/run 等）都会按
  * 测试配置重写 CONF0/CONF1 并覆盖这里的值；写后用 cfg 读回验证。
+ *
+ * @note 命令解析已保证 value 不超过 24 位。
  */
 static sig24131_status_t sig_reg_write(sig24131_t* dev,
                                        uint8_t address,
@@ -178,9 +180,6 @@ static sig24131_status_t sig_reg_write(sig24131_t* dev,
     uint8_t tx[4];
     uint8_t rx[4] = {0U};
 
-    if ( value > SIG_TEST_REG_MAX ) {
-        return SIG24131_ERR_ARG;
-    }
     tx[0] = (uint8_t)(SIG_TEST_CMD_WRITE_REG | address);
     tx[1] = (uint8_t)(value >> 16);
     tx[2] = (uint8_t)(value >> 8);
@@ -190,6 +189,8 @@ static sig24131_status_t sig_reg_write(sig24131_t* dev,
 
 /**
  * @brief 原始读取 24 位寄存器（真实 SPI 读回，不回显入参）。
+ *
+ * @note 内部调用方均传入结果对象地址。
  */
 static sig24131_status_t sig_reg_read(sig24131_t* dev,
                                       uint8_t address,
@@ -199,9 +200,6 @@ static sig24131_status_t sig_reg_read(sig24131_t* dev,
     uint8_t rx[4] = {0U};
     sig24131_status_t status;
 
-    if ( value == NULL ) {
-        return SIG24131_ERR_ARG;
-    }
     tx[0]  = (uint8_t)(SIG_TEST_CMD_READ_REG | address);
     tx[1]  = 0U;
     tx[2]  = 0U;

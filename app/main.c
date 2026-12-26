@@ -9,6 +9,7 @@
 #include "app.h"
 #include "channel_ao.h"
 #include "cold_junction_ao.h"
+#include "dip_switch_board.h"
 #include "modbus_ao.h"
 #include "modbus_slave_board.h"
 #include "tmp75_board.h"
@@ -63,6 +64,8 @@ static QF_MPOOL_EL(config_set_evt_t) pool_b[APP_POOL_B_BLOCK_NUM];
 int main(void)
 {
     uint8_t i;
+    uint8_t dip_code;
+    uint16_t dip_raw;
 
     log_init();
     board_init();
@@ -72,8 +75,15 @@ int main(void)
     QF_poolInit(pool_a, sizeof(pool_a), sizeof(pool_a[0]));
     QF_poolInit(pool_b, sizeof(pool_b), sizeof(pool_b[0]));
 
-    /* 平台半配置；AO 在构造函数中构建从站核心并打开参数数据库。 */
-    modbus_ao_ctor(&modbus, modbus_slave_board_get(), modbus_slave_board_config());
+    /* board_init() 的 300 ms 等待已覆盖拨码 RC；只在上电时采样一次，失败按码 0。 */
+    dip_code = 0U;
+    dip_raw  = 0U;
+    if ( dip_switch_read(dip_switch_board_get_device(), &dip_raw) == DIP_SWITCH_OK ) {
+        dip_code = (uint8_t)dip_raw;
+    }
+
+    /* 平台半配置与拨码码在此注入；AO 构建从站核心并打开参数数据库。 */
+    modbus_ao_ctor(&modbus, modbus_slave_board_get(), modbus_slave_board_config(), dip_code);
 
     for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
         channel_ao_ctor(&channels[i],

@@ -25,7 +25,7 @@
 /** @brief 每次 xfer/recv 允许的最大超时，单位毫秒。 */
 #define RS485_TEST_RX_TIMEOUT_MAX_MS 5000U
 
-/** @brief 默认发送帧：Modbus RTU 读从站 1 保持寄存器 0 的 1 个寄存器。 */
+/** @brief 默认发送帧：读地址 1 的保持寄存器 0；仅对端线上地址为 1 时有效。 */
 static const uint8_t default_frame[] = {
     0x01U, 0x03U, 0x00U, 0x00U, 0x00U, 0x01U, 0x84U, 0x0AU};
 

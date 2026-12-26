@@ -105,7 +105,13 @@ exit channel_ao_test
 
 ## modbus_ao_test —— AoModbus
 
-进入上下文时构造 `AoModbus`（打开 FlashDB 参数库、启动从站核心）并只启动该 AO；`exit` 先 `modbus_slave_stop()` 再停 AO。
+进入上下文时构造 `AoModbus`（打开 FlashDB 参数库、启动从站核心）并只启动该 AO。
+每次 `enter` 都调用 `dip_switch_read(dip_switch_board_get_device(), &dip_raw)` 重新采样拨码，
+失败按码 0，再把 `dip_code` 传入 `modbus_ao_ctor()`；AO 只保存该值，不访问 GPIO。
+`board_init()` 在 `i2c_soft_probe` 后、`analog_input_board_ctor_all()` 前构造拨码驱动，
+末尾 TMP75 的 300 ms 等待同时覆盖拨码 RC，因此测试进入无需额外 5 ms。
+测试固件与生产的差异是：每次 `enter` 重新采样，而生产 `main()` 每次上电只采样一次。
+`exit` 先 `modbus_slave_stop()` 再停 AO。
 
 | 子命令 | 作用 |
 | --- | --- |
@@ -115,7 +121,7 @@ exit channel_ao_test
 | `applied <ch> <0\|1>` | 发布 `CFG_APPLIED_SIG`（`0`=运行期降级清记账，`1`=配置已接受） |
 | `dump <ch>` | 通过从站核心的保持寄存器回调读回并解码该通道配置块 |
 | `input <ch>` | 通过从站核心的输入寄存器回调按新布局读回该通道 3 个寄存器（基址 = `ch*3`，+0..+1 测量值、+2 状态码），打印解码值、float32 位型与状态；本上下文只启动 AoModbus，可靠观察镜像构造初值（`status=1` + `0x7FC00000`）及手工 `measure` 注入后的镜像/寄存器透传，不产生真实 AoChannel 故障事件 |
-| `status` | 打印 `db_ok`、`commit_failed`、从站地址与输入寄存器 26 的设备故障字 |
+| `status` | 打印 `db_ok`、`commit_failed`、地址基址、合成后的线上从站地址与输入寄存器 26 的设备故障字 |
 | `writetest` | 执行配置写→读回用例并恢复测试前配置 |
 
 `measure` 发布的事件由 AoModbus 异步处理，而 `app_test` 菜单优先级高于 AoModbus；不要在同一批粘贴里紧跟 `measure` 执行 `input`，应逐行等待上一条返回（看到 `sig=MEASURE_SIG @ serving` 轨迹）后再执行 `input`，否则可能读到旧镜像。真实通道故障的发布值（状态非 0 ⇔ NaN `0x7FC00000`）需在完整应用固件上注入真实故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态寄存器验证。输入区已紧凑为 0..26（CHn 基址 = `3*(n-1)`、冷端 24..25、故障字 26），`mbpoll` 可用一条 FC04 起始 0、数量 27 读完全部输入寄存器；`input <ch>` 只读单通道 3 个寄存器。
@@ -126,13 +132,14 @@ exit channel_ao_test
 2. 四个浮点校准字段（线性下限、线性上限、偏移、增益）分别注入 NaN、+Inf、-Inf，共 12 个非法候选全部应回 EX 03，且读回配置不变；再验证速率码 13 回 EX 03；
 3. 向通道块空档（寄存器 10）写 1 个寄存器、跨通道块边界（起始 0、数量 11）写，均应回 EX 02，镜像不变；
 4. 单寄存器写速率码（寄存器 1 写 2，10 Hz）应只改目标寄存器，其余字段逐字节保持；单寄存器写类型码（寄存器 0 写 8，PT100）应只改复合类型寄存器并把 `tc_type` 归一化为 `CH_TC_TYPE_NONE`；
-5. 测试结束把通道 0 恢复为进入测试前的现场配置（若原本无有效配置则写回出厂默认 TC K 10 Hz），并读回校验；其他通道与设备地址不变。
+5. 测试结束把通道 0 恢复为进入测试前的现场配置（若原本无有效配置则写回出厂默认 TC K 10 Hz），
+   并读回校验；其他通道与从站地址基址不变（线上地址由基址与本次 enter 采样的拨码码合成）。
 
 测试步骤与预期输出样例（逐行输入，待上一条输出/轨迹返回后再发下一条）：
 
 ```text
 modbus_ao_test
-modbus_ao_test: AoModbus started db_ok=1 addr=1
+modbus_ao_test: AoModbus started db_ok=1 addr_base=1 addr=1
 enter modbus_ao_test (type help or exit)
 frame
 modbus: sig=FRAME_SIG @ serving (no transition)
@@ -150,10 +157,20 @@ writetest: 28 checks, 0 failures: PASS
 dump 0
 ch0 cfg type=0 tc=3 rate=2 lin_min=0.000 lin_max=0.000 offset=0.000 gain=1.000
 status
-modbus: db_ok=1 commit_failed=0 addr=1 addr_ok=1 fault=0x0000
+modbus: db_ok=1 commit_failed=0 addr_base=1 addr=1 addr_ok=1 fault=0x0000
 exit
 exit modbus_ao_test
 ```
+
+样例假定进入上下文时拨码全断开且采样成功，拨码码为 0。`addr_base` 是寄存器 128 保存的基址，
+`addr` 是调用 Modbus 地址回调得到的线上地址；若本次 enter 采样拨码码为 `n`，则
+`addr = addr_base + n`。在已构造的 AoModbus 实例中，运行期拨动拨码不改变 `addr`；
+测试固件 `exit` 后再次 `enter` 会重新采样，生产固件每次上电仅由 `main()` 采样一次。
+`board_test` 主菜单的 `addr` 属于独立测试固件，可实时查看引脚电平和码，执行时不锁存，
+不能直接验证生产固件运行中“拨码不生效”的行为；生产地址需复位或重新上电重新采样。
+拨码采样失败时 `addr` 静默退化为 `addr_base`（非法基址为 1），不写存储、不置 b2/b3。
+
+`writetest` 只覆盖通道配置寄存器，不覆盖寄存器 128、地址加载故障恢复或拨码采样失败回退。
 
 `writetest` 的 FlashDB 固化过程会附带既有 L1 日志，例如：
 

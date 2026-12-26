@@ -125,7 +125,7 @@ static const board_pin_binding_t ncs_bindings[BOARD_CHANNEL_COUNT] = {
 #endif
 
 /** @brief 两版相同的地址拨码输入（PC13/PB8/PB7）。 */
-static const board_pin_binding_t addr_switch_bindings[3] = {
+static const board_pin_binding_t addr_switch_bindings[BOARD_ADDR_SWITCH_COUNT] = {
     PIN_BIND(C, 13),
     PIN_BIND(B, 8),
     PIN_BIND(B, 7),
@@ -172,7 +172,7 @@ void board_pinmap_init(void)
     gpio_default_para_init(&gpio_init_struct);
     gpio_init_struct.gpio_mode = GPIO_MODE_INPUT;
     gpio_init_struct.gpio_pull = GPIO_PULL_NONE;
-    for ( i = 0U; i < 3U; ++i ) {
+    for ( i = 0U; i < BOARD_ADDR_SWITCH_COUNT; ++i ) {
         gpio_init_struct.gpio_pins = addr_switch_bindings[i].pin;
         gpio_init(addr_switch_bindings[i].port, &gpio_init_struct);
     }
@@ -200,4 +200,23 @@ const board_pin_binding_t* board_pinmap_ncs(uint8_t channel)
         return NULL;
     }
     return &ncs_bindings[channel];
+}
+
+const board_pin_binding_t* board_pinmap_addr_switch(uint8_t index)
+{
+    if ( index >= BOARD_ADDR_SWITCH_COUNT ) {
+        return NULL;
+    }
+    return &addr_switch_bindings[index];
+}
+
+uint8_t board_pinmap_addr_switch_level(uint8_t index)
+{
+    const board_pin_binding_t* pin;
+
+    pin = board_pinmap_addr_switch(index);
+    if ( (pin == NULL) || (pin->port == NULL) || (pin->pin == 0U) ) {
+        return BOARD_PINMAP_LEVEL_INVALID;
+    }
+    return (gpio_input_data_bit_read(pin->port, pin->pin) == RESET) ? 0U : 1U;
 }

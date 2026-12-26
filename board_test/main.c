@@ -12,7 +12,9 @@
 #include "SEGGER_RTT.h"
 
 #include "at32f421_wk_config.h"
+#include "board_pinmap.h"
 #include "board_test.h"
+#include "dip_switch_board.h"
 #include "wk_system.h"
 
 /** @brief 子命令上下文描述。 */
@@ -37,10 +39,43 @@ static const test_context_t contexts[] = {
 /** @brief 当前活动的子上下文下标；-1 表示主菜单。 */
 static int32_t s_active_context = -1;
 
+/** @brief 实时诊断打印拨码电平与码；构造驱动不读 GPIO，本命令不锁存拨码。 */
+static void addr_print(void)
+{
+    const board_pin_binding_t* pin;
+    dip_switch_status_t status;
+    uint16_t raw;
+    uint8_t index;
+    uint8_t level;
+    uint8_t bit;
+    uint8_t code;
+
+    bt_idle_all();
+    status = dip_switch_read(dip_switch_board_get_device(), &raw);
+    if ( status != DIP_SWITCH_OK ) {
+        (void)SEGGER_RTT_printf(0U, "addr: read failed (%d)\r\n", (int)status);
+        return;
+    }
+    code = (uint8_t)raw;
+
+    /* 固定三路使用静态绑定；实际电平由板级引脚服务独立读取。 */
+    for ( index = 0U; index < BOARD_ADDR_SWITCH_COUNT; ++index ) {
+        pin   = board_pinmap_addr_switch(index);
+        level = board_pinmap_addr_switch_level(index);
+        bit   = (uint8_t)((code >> index) & 1U);
+        (void)SEGGER_RTT_printf(0U, "SW_ADDR%u %s level=%u bit=%u\r\n",
+                                (unsigned)(index + 1U), pin->label,
+                                (unsigned)level, (unsigned)bit);
+    }
+    (void)SEGGER_RTT_printf(0U, "addr: code=%u (live)\r\n", (unsigned)code);
+}
+
 static void main_help_print(void)
 {
     (void)SEGGER_RTT_printf(0U, "board_test commands:\r\n");
     (void)SEGGER_RTT_printf(0U, "  help                         this list\r\n");
+    (void)SEGGER_RTT_printf(
+        0U, "  addr                         live address DIP levels and raw code\r\n");
     (void)SEGGER_RTT_printf(
         0U, "  spi_test                     raw SPI1 bus layer test\r\n");
     (void)SEGGER_RTT_printf(
@@ -108,6 +143,15 @@ static void cmd_exec(char* line)
             return;
         }
         main_help_print();
+        return;
+    }
+
+    if ( bt_str_eq(tok[0], "addr") != 0U ) {
+        if ( argc != 1U ) {
+            bt_error_print();
+            return;
+        }
+        addr_print();
         return;
     }
 
