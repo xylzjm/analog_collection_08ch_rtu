@@ -241,8 +241,9 @@ static void do_sample(channel_ao_t* me)
     analog_input_conversion_context_t ctx;
     analog_input_status_t st;
     int32_t code;
-    float value;
     float frontend;
+    float result;
+    float value;
     uint8_t cal_slot;
 
     if ( me->wire != (uint8_t)ANALOG_INPUT_WIRE_NORMAL ) {
@@ -269,19 +270,30 @@ static void do_sample(channel_ao_t* me)
     ctx.cold_junction = me->cjc_temp;
     ctx.linear_min    = me->cfg.linear_min;
     ctx.linear_max    = me->cfg.linear_max;
-    ctx.gain          = me->cfg.gain;
-    ctx.offset        = me->cfg.offset;
 
-    cal_slot = me->cfg.type;
-    if ( analog_input_convert_factory(me->input, code, &ctx,
-                                      me->cal.k[cal_slot], me->cal.b[cal_slot],
-                                      &frontend, &value)
-         != ANALOG_INPUT_OK ) {
+    cal_slot   = me->cfg.type;
+    ctx.gain   = me->cal.k[cal_slot];
+    ctx.offset = me->cal.b[cal_slot];
+    st         = analog_input_convert(me->input, code, &ctx, &value);
+    if ( st != ANALOG_INPUT_OK ) {
         publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
         return;
     }
 
-    publish(me, value, frontend, (uint16_t)CH_STATUS_OK);
+    st = analog_input_convert_frontend((analog_input_type_t)me->cfg.type, code,
+                                       &frontend);
+    if ( st != ANALOG_INPUT_OK ) {
+        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+        return;
+    }
+
+    result = (value * me->cfg.gain) + me->cfg.offset;
+    if ( !float_is_finite(result) ) {
+        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+        return;
+    }
+
+    publish(me, result, frontend, (uint16_t)CH_STATUS_OK);
 }
 
 /**

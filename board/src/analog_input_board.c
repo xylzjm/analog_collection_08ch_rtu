@@ -2,6 +2,7 @@
 
 #include "analog_input_convert.h"
 #include "board_pinmap.h"
+#include "float_util.h"
 
 #include "at32f421_wk_config.h"
 #include "wk_system.h"
@@ -163,6 +164,69 @@ static uint32_t detection_rate_millihz(void)
     return ANALOG_INPUT_BOARD_RATE_100_HZ;
 }
 
+/**
+ * @brief 配置变更后的转换等待时间，单位毫秒。
+ *
+ * @param rate_millihz 有效采样率，单位毫赫兹。
+ * @return ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS 次转换所需毫秒数，
+ *         向上取整。
+ */
+static uint32_t settle_delay_ms(uint32_t rate_millihz)
+{
+    return ((uint32_t)ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS * 1000000U
+            + rate_millihz - 1U)
+           / rate_millihz;
+}
+
+/**
+ * @brief 一次热电偶 burnout 检查的接线判定。
+ *
+ * @param sample_code 有符号 24 位转换码值。
+ * @return 绝对值超出 TC 断线阈值时为 ANALOG_INPUT_WIRE_BROKEN，否则为正常。
+ */
+static analog_input_wire_status_t thermocouple_wire_status(int32_t sample_code)
+{
+    if ( sample_code > ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD
+         || sample_code < -ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD ) {
+        return ANALOG_INPUT_WIRE_BROKEN;
+    }
+    return ANALOG_INPUT_WIRE_NORMAL;
+}
+
+/**
+ * @brief 判断 PT100 单端检测相的原始码是否已正饱和。
+ *
+ * @param code 有符号 24 位转换码值。
+ * @return 非零表示饱和，零表示未饱和。
+ */
+static uint8_t rtd_wire_saturated(int32_t code)
+{
+    return (code >= ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE) ? 1U : 0U;
+}
+
+/**
+ * @brief 由 P/N 两相饱和标志判定 PT100 断线类型。
+ *
+ * @param p_sat P 相饱和标志（非零为饱和）。
+ * @param n_sat N 相饱和标志（非零为饱和）。
+ * @return 判定出的接线状态。
+ */
+static analog_input_wire_status_t rtd_wire_classify(uint8_t p_sat,
+                                                    uint8_t n_sat)
+{
+    uint8_t p = (p_sat != 0U) ? 1U : 0U;
+    uint8_t n = (n_sat != 0U) ? 1U : 0U;
+
+    if ( p == 0U ) {
+        return (n == 0U) ? ANALOG_INPUT_WIRE_NORMAL
+                         : ANALOG_INPUT_WIRE_BROKEN_LEAD_N;
+    }
+    if ( n == 0U ) {
+        return ANALOG_INPUT_WIRE_BROKEN_LEAD_P;
+    }
+    return ANALOG_INPUT_WIRE_BROKEN_RETURN;
+}
+
 static analog_input_status_t configure(analog_input_t* self,
                                        const analog_input_config_t* config,
                                        uint32_t* first_conversion_delay_ms)
@@ -203,7 +267,7 @@ static analog_input_status_t configure(analog_input_t* self,
         return status;
     }
 
-    *first_conversion_delay_ms = analog_input_convert_settle_delay_ms(rate_millihz);
+    *first_conversion_delay_ms = settle_delay_ms(rate_millihz);
 
     self->config                     = *config;
     self->config.sample_rate_millihz = rate_millihz;
@@ -238,15 +302,31 @@ static analog_input_status_t convert(analog_input_t* self,
                                      float* measurement)
 {
     analog_input_board_t* instance;
+    analog_input_status_t status;
+    float corrected;
+    float frontend;
 
     instance = (analog_input_board_t*)self;
     if ( is_configured(instance) == 0U ) {
         return ANALOG_INPUT_ERR_STATE;
     }
+    if ( (context == NULL) || (measurement == NULL) ) {
+        return ANALOG_INPUT_ERR_ARG;
+    }
 
-    return analog_input_convert_sample(self->config.type,
-                                       self->config.thermocouple_type,
-                                       sample_code, context, measurement);
+    status = analog_input_convert_frontend(self->config.type, sample_code, &frontend);
+    if ( status != ANALOG_INPUT_OK ) {
+        return ANALOG_INPUT_ERR_CONVERSION;
+    }
+
+    /* context.gain/offset 在本接口中承载工厂 k/b，不施加用户校准。 */
+    corrected = (frontend * context->gain) + context->offset;
+    if ( !float_is_finite(corrected) ) {
+        return ANALOG_INPUT_ERR_CONVERSION;
+    }
+    return analog_input_convert_corrected(self->config.type,
+                                          self->config.thermocouple_type,
+                                          corrected, context, measurement);
 }
 
 static analog_input_status_t enable_break_detection(analog_input_t* self,
@@ -285,7 +365,7 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
     if ( self->config.type == ANALOG_INPUT_TYPE_PT100 ) {
         instance->wire_phase       = WIRE_P;
         instance->wire_p_saturated = 0U;
-        *first_check_delay_ms      = analog_input_convert_settle_delay_ms(detection_rate);
+        *first_check_delay_ms      = settle_delay_ms(detection_rate);
     } else {
         instance->wire_phase = WIRE_IDLE;
         /* TC 检测相保守等待。 */
@@ -328,7 +408,7 @@ static analog_input_status_t disable_break_detection(analog_input_t* self,
     instance->wire_phase       = WIRE_IDLE;
     instance->wire_p_saturated = 0U;
     *first_conversion_delay_ms =
-        analog_input_convert_settle_delay_ms(self->config.sample_rate_millihz);
+        settle_delay_ms(self->config.sample_rate_millihz);
     return ANALOG_INPUT_OK;
 }
 
@@ -360,7 +440,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
                 return status;
             }
             instance->wire_p_saturated =
-                analog_input_convert_rtd_wire_saturated(sample_code);
+                rtd_wire_saturated(sample_code);
 
             detection_rate = detection_rate_millihz();
             if ( sig24131_data_rate_from_millihz(detection_rate, &data_rate)
@@ -380,7 +460,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
             }
             instance->wire_phase = WIRE_N;
             *wait_ms =
-                analog_input_convert_settle_delay_ms(detection_rate);
+                settle_delay_ms(detection_rate);
             return ANALOG_INPUT_PENDING;
         }
 
@@ -390,10 +470,9 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
                 instance->wire_phase = WIRE_IDLE;
                 return status;
             }
-            sat = analog_input_convert_rtd_wire_saturated(sample_code);
+            sat = rtd_wire_saturated(sample_code);
             *wire_status =
-                analog_input_convert_rtd_wire_classify(instance->wire_p_saturated,
-                                                       sat);
+                rtd_wire_classify(instance->wire_p_saturated, sat);
             instance->wire_phase = WIRE_DONE;
             return ANALOG_INPUT_OK;
         }
@@ -407,7 +486,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
         instance->wire_phase = WIRE_IDLE;
         return status;
     }
-    *wire_status = analog_input_convert_thermocouple_wire(sample_code);
+    *wire_status = thermocouple_wire_status(sample_code);
     return ANALOG_INPUT_OK;
 }
 

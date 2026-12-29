@@ -177,8 +177,11 @@ static（FlashDB 直连），
 
 固定 32 B：`float k[4]` 与 `float b[4]` 各 16 B，槽 0/1/2/3 = TC / PT100 / 4-20 mA /
 0-10 V，与 `ch_type_t` 的 0..`CH_TYPE_MAX-1` 同序，`CH_CAL_SLOT_COUNT` 由 `CH_TYPE_MAX`
-直接派生，TC 八个分型共用槽 0。对未校准前端物理量 M 执行
-`M' = M*k + b`，再做传感器/量程换算与用户 gain/offset。AoChannel 每实例保存 32 B 本地副本，
+直接派生，TC 八个分型共用槽 0。板级 `analog_input_convert()` 是 raw code → 工程量的唯一入口，
+经 `ops->convert` 完成 raw→M→`M'=M*k+b`→传感器/量程换算，`context.gain/offset` 承载工厂 k/b，
+恒等值为 1/0。AoChannel 随后施加用户 `cfg.gain/cfg.offset` 并检查有限；M 由纯
+`analog_input_convert_frontend()` 单独计算。`analog_input_convert.h` 的转换 helper 只含纯数学，
+不访问对象/config/ops，也不施加用户校准。AoChannel 每实例保存 32 B 本地 cal 副本，
 构造为 identity，只在命中 `CONFIG_SET_SIG` 时复制事件中的 cal，不新增状态机状态。
 
 `app/channel_cal.h/.c` 是纯逻辑模块：identity、有限值、k=0.5..2.0、b 按槽限幅（TC ±10 mV、
@@ -301,7 +304,7 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
   直写（ISR 安全）；不使用 QS/QSpy。
 - 宿主测试 5 个纯逻辑可执行（`tests/run_host_tests.ps1`，`-Suite fast|full`，默认
   `fast`；当前两层等价）：`test_reg_map`（纯映射、工厂跨度/编解码）、`test_analog_input_convert`
-  （仅头文件转换公式、未校准 M 与工厂 k/b 锚点）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、`test_channel_filter`（码值滤波纯模块）、
+  （仅头文件纯数学公式、未校准 M、`corrected` 分派与工厂 k/b 顺序锚点）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、`test_channel_filter`（码值滤波纯模块）、
   `test_channel_filter_disabled`（同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通
   变体）。只链接纯逻辑源码，不链接 QP/C，不含设备或 FlashDB 假件。
 - 板上测试固件（EIDE 独立 target，用 switch target 构建/烧录）：

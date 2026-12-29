@@ -57,8 +57,8 @@ FC01/02/05/15 无数据空间，回 EX 01；冷端+设备故障由输入寄存�
 | `CFG_APPLIED_SIG` | `{ch,applied}` | AoChannel | `config.applied_mask` 对应位置位/清位 |
 | `CONFIG_SET_SIG` | `{ch,cfg,cal}` | 本 AO（启动 / 原配置写成功） | 每通道一条，cfg 为新配置，cal 固定取本次启动 `active_cal[]`；校准写本身不发布 |
 
-`MEASURE_SIG.frontend` 是未校准前端物理量 M；工程值为工厂校正、传感器/量程换算
-与用户 gain/offset 之后的结果，前端值 M 在工厂 k/b 校正之前取得。
+`MEASURE_SIG.frontend` 是未校准前端物理量 M；工程值由 `analog_input_convert()` 完成
+工厂校正与传感器/量程换算，AoChannel 再施加用户 gain/offset。前端值 M 在工厂 k/b 校正之前取得。
 
 ## 4. 寄存器映射（0 基线地址）
 
@@ -96,7 +96,8 @@ b 在 `+4*s+2`，均为高字在前。129 不进入 KV/镜像，130..257 的系�
 每通道 1 个 float32，高字在前。各通道前端块是独立跨度，未装配 SKU 通道返回 EX 02。
 锁定状态任何请求触及 27..42 均回 EX 02；解锁后可读。镜像在锁定与解锁状态都持续更新。
 
-工程值经过工厂校正与用户 gain/offset；前端 M 只经过既有码值滤波，位于工厂 k/b 之前。
+工程值经板级工厂校正与传感器/量程换算，再由 AoChannel 施加用户 gain/offset；
+前端 M 只经过既有码值滤波，位于工厂 k/b 之前。
 通道状态非 0 时两个 float 均为规范 NaN `0x7FC00000`。FC03/FC04 的单帧 125 上限由协议核心执行，
 各独立块仍需分别读取。
 

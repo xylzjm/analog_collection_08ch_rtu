@@ -179,7 +179,7 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 - `pt100`：比例式三线 PT100，激励 500 uA，`value` 单位为 °C；断线检测为 P/N 单端共地两相（reference 选择内部 2.5 V、gain=1、BUF=1、IDAC 500 uA×2 与 fast_startup 继承测量配置；P 相 AIN5/AVSS，N 相 AIN4/AVSS，检测相固定 100 Hz：cfg0=0x04868B、cfg1=0x200C5B/0x200C4B；TC 断线 cfg0=0x0C8800、cfg1=0x240C54）。板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认（开路饱和 0x7FFFFF→BROKEN，短接 0x01E0EB→NORMAL，阈值 0x500000）；PT100 100 Hz 检测相与 BUF=1 配置经 burnout 测试确认（全开两相饱和 0x7FFFFF→BROKEN_RETURN）。历史 vbias=0 饱和太慢、vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s 太慢，加等待不可行。
 - `ma` / `4-20ma`：4-20 mA 电流输入，PGA 增益 2，`value` 按 4..20 mA 直接显示 mA。
 - `v` / `0-10v`：0-10 V 电压输入，PGA 增益 1，`value` 按 0..10 V 直接显示 V。
-- 用户校准系数固定为 gain=1、offset=0；board_test 走原有 `analog_input_convert_sample()` 驱动诊断，生产工厂 k/b 与校准寄存器不参与本独立测试。转换失败（例如开路导致 PT100 电阻非正）会打印 `convert=ERR_CONVERSION`，但原始码与原始电阻/热电势仍会打印。
+- board_test 调用 `analog_input_convert()` 接口；`context.gain/offset` 在此承载工厂 k/b，固定为恒等 1/0，用户 gain/offset 也固定为 1/0，本独立测试不叠加用户校准，生产校准寄存器不参与。转换失败（例如开路导致 PT100 电阻非正）会打印 `convert=ERR_CONVERSION`，但原始码与原始电阻/热电势仍会打印。
 
 | 子命令 | 作用 |
 | --- | --- |
@@ -215,7 +215,7 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
    - PT100：分别接 100 Ω 标准电阻（接源）、断开一根激励线（开路/断线）和短接输入（短路），记录 `measure`/`break` 的 `raw` 与 `wire=`；
    - 热电偶：分别接毫伏源/短接输入端与断开输入端，记录 `measure` 与 `break` 原始码；
    - 4-20 mA / 0-10 V：分别接电流/电压源、开路与短路，记录 `measure` 原始码（线性类型无断线检测，`wire=` 不参与）。
-4. 判读与定标：`measure`/`break` 的 `raw` 有符号十进制与低 24 位十六进制即量测用码值；`wire=NORMAL` 对应接源正常，开路/短路状态应使 `wire` 进入 `BROKEN*` 或原始码越过阈值。当前固件内置阈值集中在 `board/inc/analog_input_convert.h` 与 `board/inc/analog_input_board.h`：
+4. 判读与定标：`measure`/`break` 的 `raw` 有符号十进制与低 24 位十六进制即量测用码值；`wire=NORMAL` 对应接源正常，开路/短路状态应使 `wire` 进入 `BROKEN*` 或原始码越过阈值。当前固件内置阈值定义在 `board/inc/analog_input_board.h`，断线判定与建立时间 helper 位于 `board/src/analog_input_board.c`：
    - TC：vbias=1＋burnout＋GAIN_16 下开路 200 ms 时差模≈0.394 V 仍在爬升（稳态 1.685 V、τ≈0.75 s），×16 后饱和 `0x7FFFFF`；短接实测 `0x01E0EB`（等效输入 2.29 mV）；健康 K 型满量程 EMF≈54.9 mV → 输出≈0.878 V → 码≈0x2CF6xx。阈值 `0x500000`（等效 ADC 输出 1.5625 V／输入 97.66 mV，检测相 gain=16、VREF=2.5 V）距健康上限 1.78×、到饱和码 1.6×，判 BROKEN。历史：vbias=0 饱和太慢、vbias=1＋单位增益 τ≈0.75 s 太慢，加等待不可行。
    - PT100：饱和阈值是精确 2.2 V（`0x70A3D7`，约 7381975），接近健康最坏 P=`0x61FBA2`/N=`0x53F42B` 与正满量程 `0x7FFFFF` 两端点的中值（真中点 `0x70FDD0`≈2.2069 V，禁用 `0x600000`）；断 AIN_P 为 P 饱和/N=`0x29FCCF`（约 0.82 V），断 AIN_N 对称，断 AIN_REF（含多线全断）两脚均饱和；四态映射为 NORMAL / BROKEN_LEAD_P（仅 P 饱和，状态 3；泛型 BROKEN_LEAD 兜底同码）/ BROKEN_LEAD_N（仅 N 饱和，状态 4）/ BROKEN_RETURN（都饱和，状态 5；PT100 泛型 BROKEN 映射状态 7）。检测配置写失败为 fail-stop（驱动标记未配置并返回错误），读失败不改配置仅回相位 IDLE。上述健康/断线码指纹为 BUF=0 台架锚；BUF=1 配置经 burnout 测试确认。
 5. `run <type> all` 会循环 0..7 全部通道，每个通道单独输出上述字段；用于整板一致性比较。`analog_input_function_test: PASS` 表示所有目标的配置与读取操作完成（开路的 `convert=ERR_CONVERSION` 属预期，不会把测量读成功判为失败；但 `read_sample`/`enable_break` 等驱动访问失败会判 FAIL）。

@@ -20,10 +20,11 @@
    仅测量模式合法，`check_wire_break` 仅检测模式合法（接口契约）。
 2. **配置所有权**：`cfg` 是生效配置的唯一副本，变更只能经 `CONFIG_SET_SIG` 进入，
    经 `pending` + `APPLY_SIG` 隔离重入（§6）。
-3. **校准语义**：滤波后码值先换算为未校准前端物理量 M，再按 `M' = M*k + b` 做工厂校正，
-   然后进行传感器/量程换算，最后施加用户“换算工程值 × gain + offset”。TC 的 M 是不含冷端补偿的 mV，
-   工厂校正后的 mV 才加 CJC 查表；PT100 用校正后 ohm 做 CVD 与范围检查；线性型用校正后
-   mA/V 做 `linear_min/max` 映射并保留外推。
+3. **校准语义**：滤波后码值经板级 `analog_input_convert()`（`ops->convert`）先换算为未校准
+   前端物理量 M，再按 `M' = M*k + b` 做工厂校正，然后进行传感器/量程换算；AO 最后施加用户
+   “换算工程值 × gain + offset”。这里的 `context.gain/offset` 承载工厂 k/b。TC 的 M 是不含
+   冷端补偿的 mV，工厂校正后的 mV 才加 CJC 查表；PT100 用校正后 ohm 做 CVD 与范围检查；
+   线性型用校正后 mA/V 做 `linear_min/max` 映射并保留外推。
 4. **测量值有效性**：`MEASURE_SIG.value` 与 `frontend` 的有效性均由 `status` 决定：`status == 0` 时
    分别为滤波后校准工程值与未校准 M；`status != 0`（状态 1..8）时唯一发布出口 `publish()` 统一置为
    规范静默 NaN（float32 位型 `0x7FC00000`）。TC 通道在冷端无效期间不输出换算值
@@ -63,7 +64,7 @@
 | 5 | PT100 回流线断 | PT100 通道 `ANALOG_INPUT_WIRE_BROKEN_RETURN` |
 | 6 | 冷端无效（TC） | `!cjc_valid` 时的采样拍 |
 | 7 | 硬件/IO 错误 | `configure/read_sample` 返回 ERR_IO/ERR_STATE；断线检测运行期写失败（enable/check 写 N 相/disable）降级；断线检查读失败；PT100 泛型 `BROKEN` |
-| 8 | 转换超量程 | `convert` 返回 ERR_CONVERSION；含线性跨度、用户 gain/offset 等导致非有限/溢出 |
+| 8 | 转换超量程 | `analog_input_convert()` 返回 ERR_CONVERSION，或 AO 施加用户 gain/offset 后结果非有限/溢出 |
 
 测量值契约：`status == 0` 时 `value` 为滤波后工厂/用户校准工程值，`frontend` 为
 滤波后、工厂校正前的 M；`status != 0`（码 1..8）时唯一发布出口 `publish()` 把两者统一置为
@@ -170,27 +171,28 @@ wire != OK                            → 发布状态 2/3/4/5（发布口置 Na
 read_sample(&code)                    失败 → 发布状态 7（发布口置 NaN），返回
 TC 且 !cjc_valid                      → 发布状态 6（发布口置 NaN），返回
 code = channel_filter_push(&filt, code)   滤波码值（换算之前）
-frontend = convert_frontend(type, code)   未校准前端物理量 M
-corrected = frontend * cal.k[type] + cal.b[type]
-value = 传感器/量程换算(corrected, ctx)    失败 → 发布状态 8（两者 NaN），返回
-value = value * cfg.gain + cfg.offset
-发布 MEASURE_SIG(ch, value, frontend, 0)
+ctx.gain/offset = cal.k/b[type]           工厂 k/b
+value = analog_input_convert(input, code, &ctx)  raw→M→M'=M*k+b→工程量
+frontend = analog_input_convert_frontend(type, code) 未校准 M
+result = value * cfg.gain + cfg.offset    非有限 → 发布状态 8（两者 NaN），返回
+发布 MEASURE_SIG(ch, result, frontend, 0)
 ```
 
-实际实现由 `analog_input_convert_factory()` 一次完成 M、k/b、传感器换算与用户 gain/offset，
-不在 AO 内重复校验已归一化的类型或工厂系数。公共转换出口统一检查结果是否有限，
-线性跨度或用户 gain/offset 乘加溢出时返回 ERR_CONVERSION，本 AO 发布状态 8，不发布 Inf/NaN
-成功结果。`publish()` 是所有 `MEASURE_SIG` 的唯一出口：
+`analog_input_convert()` 是 raw code → 工程量的唯一入口，经板级 `ops->convert` 在内部完成
+M、工厂 k/b 与传感器/量程换算；`context.gain/offset` 在此承载工厂 k/b，恒等值为 1/0。
+用户 `cfg.gain/cfg.offset` 由 AO 在接口返回后施加，结果非有限时发布状态 8。
+M 由纯 `analog_input_convert_frontend()` 单独计算，失败同样发布状态 8；任一步失败都不发布
+Inf/NaN 成功结果。`publish()` 是所有 `MEASURE_SIG` 的唯一出口：
 `status != CH_STATUS_OK` 时把 `value` 与 `frontend` 均置为规范静默 NaN（`ch_measure_nan()`）；
 `status == 0` 时分别透传工程值与未校准 M。故障分支不参与滤波/换算输出。
-`ctx` 组装仍填写 `cold_junction=cjc_temp`、`linear_min/linear_max=cfg.*`、
-`gain/offset=cfg.*`，各输入类型只消费自己需要的字段。
+`ctx` 组装填写 `cold_junction=cjc_temp`、`linear_min/linear_max=cfg.*`、
+`gain/offset=cal.k/b[type]`；用户 `cfg.gain/cfg.offset` 不写入 ctx。
 
 ### 软件滤波（码值域，`channel_filter.*`）
 
-- **位置与形态**：`do_sample()` 内对 ADC 码值滤波、再计算未校准 M、工厂 k/b、
-  传感器/量程与用户 gain/offset；原有输入寄存器 +0..+1 = 滤波后工程值，维护用 27..28 起
-  为未校准 M。不滤冷端温度、不加原始 ADC 码值寄存器。
+- **位置与形态**：`do_sample()` 内对 ADC 码值滤波，再由 `analog_input_convert()` 完成
+  未校准 M、工厂 k/b 与传感器/量程换算，AO 随后施加用户 gain/offset；原有输入寄存器
+  +0..+1 = 滤波后工程值，维护用 27..28 起为未校准 M。不滤冷端温度、不加原始 ADC 码值寄存器。
 - **算法**：中值-3 + 一阶 EMA 级联（int32 进、int32 出，在 `convert()` 之前）。中值
   级对单调转换可交换（仿射映射下逐位等价于滤工程值）；输出向最近整数取整
   （±0.5 LSB 量化）。
@@ -350,9 +352,9 @@ Checking/Broken 派发对应事件或 entry 时发生；Working 收到改配先�
   固件上注入真实断线/冷端/超量程故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态
   寄存器验证。操作命令与样例见 `app_test/README.md`。
 
-宿主纯逻辑测试 `tests/test_analog_input_convert.c` 增加未校准 M、工厂 k/b、CJC/CVD/线性外推、用户
-gain/offset、非有限/溢出结果与 NULL 契约的手工电气锚点；`tests/test_channel_cal.c`
-覆盖四槽限幅与 32 B `ch_cal_t` 布局。
+宿主纯逻辑测试 `tests/test_analog_input_convert.c` 覆盖未校准 M、线性映射、PT100/CVD、CJC、
+`analog_input_convert_corrected()` 的类型分派、工厂 k/b 在前端域先施加的顺序、非有限/超范围
+结果与 NULL 契约；`tests/test_channel_cal.c` 覆盖四槽限幅与 32 B `ch_cal_t` 布局。
 `tests/test_channel_filter.c`（另有 `-DCHANNEL_FILTER_ENABLE=0` 直通
 变体 `test_channel_filter_disabled`）覆盖：毛刺抹除、阶跃落定样本数对照 τ = 0.2 s
 解析值（多速率档）、α 边界（2.5/100 Hz）、历史极值界、±0.5 LSB 量化界、复位重填、

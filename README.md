@@ -185,9 +185,10 @@ elog_* / FDB_PRINT / printf
 - 热电偶增益 32，4-20 mA 增益 2，0-10 V 增益 1，PT100 增益 8。
 - 测量换算链：滤波码值 → 未校准前端物理量 M（TC mV 不含冷端补偿、PT100 ohm、
   4-20 mA mA、0-10 V V）→ `M' = M*k + b` 工厂校正 → 传感器/量程换算 → 用户 gain/offset。
-  现有 `analog_input_convert_*` 公共公式保持恒等工厂校准行为，板级电气常量仍是单一出处；
-  公共转换出口检查结果有限，线性跨度或用户 gain/offset 溢出返回 ERR_CONVERSION，由 AoChannel
-  发布状态 8 与规范 NaN。断线检测、configure 的原始码路径不受 k/b 影响。
+  `analog_input_convert()` 是 raw code → 工程量的唯一入口，`context.gain/offset` 承载工厂 k/b，
+  恒等为 1/0；纯数学 helper 位于 `analog_input_convert.h`，不访问对象/config/ops，也不施加用户校准。
+  AoChannel 在接口返回后施加用户 gain/offset 并检查有限；M 由 `analog_input_convert_frontend()`
+  单独计算。任一步失败由 AoChannel 发布状态 8 与规范 NaN。断线检测、configure 的原始码路径不受 k/b 影响。
 - 热电偶与 PT100 共用差分对 AIN5/AIN4；4-20 mA 与 0-10 V 使用 AIN0/AVSS。
 - CV/COM 电平按输入类型切换（实际引脚由 `board_pinmap` 固定为新板映射）：
   - PT100：COM=0，CV=0
@@ -205,7 +206,7 @@ elog_* / FDB_PRINT / printf
 - 新方案为两发单端对地采样：reference 选择内部 2.5 V、gain=1、BUF=1（`input_buffer_enable=1`）、IDAC 500 µA×2 与 fast_startup 继承测量配置。P 相对地 `mux_p=AIN5/mux_n=AVSS`，N 相对地 `mux_p=AIN4/mux_n=AVSS`；所有输入类型 REF_EN=0（`internal_reference_enable=0`，不驱动 REFP 节点，台架实测验证可用，以台架为准）。
 - 台架配置锚（检测相固定 100 Hz）：cfg0=`0x04868B`（BUF=1）；P 相 cfg1=`0x200C5B`；N 相 cfg1=`0x200C4B`；TC 断线 cfg0=`0x0C8800`（fast_startup+vbias+buf+burnout；bit16 REF_EN=0）、cfg1=`0x240C54`（GAIN_16）。
 - 实测码指纹（健康 400 Ω；BUF=0 台架锚，BUF=1 配置已上板确认）：P=`0x61FBA2`（1.9137 V）、N=`0x53F42B`（1.6397 V）；断 AIN_P：P=`0x7FFFFF`（正饱和）、N≈0.82 V（`0x29FCCF`）；断 AIN_N 对称；断 AIN_REF（回流，含 P+N / P+REF / N+REF / 三线全断）：两脚均 `0x7FFFFF`；元件本体烧断≈断 P。
-- 判据是每脚"饱和/未饱和"二值。阈值是精确 2.2 V（码 `0x70A3D7`，约 7381975），接近健康最坏 `0x61FBA2`（1.914 V）与满量程 `0x7FFFFF`（2.5 V）两端点的中值（真中点 `0x70FDD0`≈2.2069 V）（`analog_input_convert_rtd_wire_saturated()`）；禁止使用 `0x600000`（1.875 V，低于健康读数会误判）。
+- 判据是每脚"饱和/未饱和"二值。阈值是精确 2.2 V（码 `0x70A3D7`，约 7381975），接近健康最坏 `0x61FBA2`（1.914 V）与满量程 `0x7FFFFF`（2.5 V）两端点的中值（真中点 `0x70FDD0`≈2.2069 V）（`analog_input_board.c` 的 `rtd_wire_saturated()`）；禁止使用 `0x600000`（1.875 V，低于健康读数会误判）。
 - 四态映射（细分对外状态码）：都不饱和→NORMAL；仅 P 饱和→BROKEN_LEAD_P（状态 3）；仅 N 饱和→BROKEN_LEAD_N（状态 4）；两脚都饱和→BROKEN_RETURN（状态 5，含多线全断）。泛型 BROKEN_LEAD 兜底映射状态 3；PT100 泛型 BROKEN 映射状态 7（硬件错误）。
 - 检测分 P/N 两相非阻塞推进：`enable_break_detection()` 写 P 相并返回建立延迟；`check_wire_break()` 第一次读 P 相、写 N 相并返回 `ANALOG_INPUT_PENDING`+`wait_ms`，到期第二次读 N 相并返回最终结果；`disable_break_detection()` 写回测量配置。应用层确认断线时不调用 disable、留在检测态 Broken（Detecting 超状态的锁存子状态）并每 1 s 重检（Broken 到期转 Checking，由 Checking entry 再次 `enable_break_detection` 开始新一轮，PT100 回 P 相、TC 重写检测配置）；恢复健康或检查错误时才 disable 回测量（检查错误先复位 `wire=NORMAL`，disable 成功回测量、失败直接降级 Unconfigured，不经 `DETECT_ABORT_SIG`；见 `docs/ao/channel_ao.md`）。TC/PT100 检测相统一固定 100 Hz（100000 mHz，DR 码 `0x0C`），不再随通道速率。PT100 P/N 两相各按 2 转换建立，每相 settle=20 ms，检测相窗口恒约 40 ms（P/N 两相各 20 ms，不再随通道速率）；TC 检测相固定等待 150 ms（`ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS`，GAIN_16 下约 73 ms 即饱和，150 ms 为实测收紧后的保守值；100 Hz 数据率可保留）。`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），故从进入检测（或重检恢复）到首个测量值：PT100 = 40 ms + 通道 settle、TC = 150 ms + 通道 settle（通道 100 Hz 时 60/170 ms，默认 10 Hz 时 240/350 ms）。
 - 板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认（开路饱和 `0x7FFFFF`→BROKEN，短接 `0x01E0EB`→NORMAL，阈值 `0x500000`）；PT100 100 Hz 检测相与 BUF=1 配置经 burnout 测试确认（全开两相饱和 `0x7FFFFF`→BROKEN_RETURN）。历史 vbias=0 饱和太慢、vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s 太慢，加等待不可行。

@@ -101,9 +101,10 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 - 满载板：10 个活动对象，每个已焊接位置一个 AoChannel，优先级 2..9，
   AoColdJunction 10，AoModbus 11，外加纯模块 `reg_map`、`channel_cal`（工厂系数
   恒等/限幅/32 B `ch_cal_t`）、`channel_filter`（码值中值-3+EMA 滤波，编译期参数单一出处
-  `channel_filter.h`；`do_sample()` 内先滤码值，再算未校准 M、工厂 k/b 与传感器换算，
-  公共转换出口结果必须有限，否则返回 ERR_CONVERSION 并发布状态 8，不得发布 Inf/NaN 成功结果；
-  改配复位窗口并重算 α）。每个 AO 一个文件，QP/C
+  `channel_filter.h`；`do_sample()` 内先滤码值，`analog_input_convert()` 经 `ops->convert`
+  完成 raw→M→工厂 k/b→工程量，`context.gain/offset` 承载工厂 k/b，恒等 1/0。AO 随后施加
+  用户 cfg.gain/cfg.offset 并检查有限，M 由纯 `analog_input_convert_frontend()` 单独计算；
+  失败发布状态 8，不发布 Inf/NaN 成功结果；改配复位窗口并重算 α）。每个 AO 一个文件，QP/C
   示例风格：`app/channel_ao.*`、`app/cold_junction_ao.*`、`app/modbus_ao.*`；
   `app/app.h` 存放共享词汇（`ch_config_t`、信号、事件负载）。QV 是协作式的：
   活动对象之间永不抢占；ISR 只向各自的队列投递事件。SysTick（1 ms）是 QP 时间事件
@@ -248,8 +249,8 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
    - 宿主只有 5 个纯逻辑可执行，全部位于 `tests/`（扁平），均归属 `fast`：
      `test_reg_map`（纯映射与工厂跨度/编解码）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、
      `test_analog_input_convert`
-     （`board/inc/analog_input_convert.h` 中仅头文件的转换公式，对照手工推导的
-     电气锚点，不链接 QP，不含板级编译单元）、`test_channel_filter`（`channel_filter`
+     （`board/inc/analog_input_convert.h` 中仅头文件的纯数学转换公式与 `corrected`
+     分派，对照手工推导的电气锚点，不链接 QP，不含板级编译单元）、`test_channel_filter`（`channel_filter`
      纯模块：毛刺抹除、阶跃落定、α 边界、量化界、复位重填、仿射交换性）、
      `test_channel_filter_disabled`（同一源以 `-DCHANNEL_FILTER_ENABLE=0` 编译的
      直通变体）。`tests/` 只链接纯逻辑源码，不再有 QP 宿主端口、设备假件或

@@ -9,6 +9,8 @@
 `CH_CAL_SLOT_COUNT` 直接派生自 `CH_TYPE_MAX`。槽 0/1/2/3 与 `ch_type_t` 的
 TC/PT100/4-20 mA/0-10 V 同序，TC 八个分型共用槽 0。
 工厂校正为 `M' = M*k + b`；M 的单位随输入类型变化，不由本模块做传感器换算。
+板级 `analog_input_convert()` 的 `context.gain/offset` 承载工厂 k/b，恒等值为 1/0；用户
+gain/offset 由 `channel_ao` 在接口返回后施加。
 
 `ch_cal_identity()` 将四槽置为 k=1.0、b=0.0。`ch_cal_validate()` 检查所有值为有限 float32，
 并检查 k∈[0.5,2.0] 及 b 的绝对值限幅：TC 10 mV、PT100 50 ohm、4-20 mA 10 mA、0-10 V 5 V。
