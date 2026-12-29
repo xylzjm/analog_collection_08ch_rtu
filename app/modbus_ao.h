@@ -95,7 +95,7 @@ void modbus_ao_ctor(modbus_ao_t* me,
  *
  * @param step 序列步骤，0 为第一魔数，1 为第二魔数。
  * @return 对应魔数；未知步骤返回 0。
- * @note 仅测试固件暴露，实际解锁仍必须通过寄存器 129 的单寄存器写完成。
+ * @note 仅测试固件暴露，实际解锁仍必须通过寄存器 81 的单寄存器写完成。
  */
 uint16_t modbus_ao_cal_unlock_word(uint8_t step);
 #endif

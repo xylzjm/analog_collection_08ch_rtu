@@ -59,12 +59,12 @@ static modbus_slave_exception_t read_regs(uint16_t start,
 
 static modbus_slave_exception_t write_regs(uint16_t start,
                                            uint16_t count,
-                                           uint8_t* bytes)
+                                           const uint8_t* bytes)
 {
     const modbus_slave_callbacks_t* cb;
 
     cb = &modbus_slave_board_get()->callbacks;
-    return cb->holding_registers(cb->ctx, start, count, bytes,
+    return cb->holding_registers(cb->ctx, start, count, (uint8_t*)bytes,
                                  MODBUS_SLAVE_REG_WRITE);
 }
 
@@ -140,7 +140,7 @@ static void dump_channel(uint8_t ch)
     uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
     ch_config_t cfg;
 
-    if ( (read_regs((uint16_t)(ch * 16U), REG_MAP_CH_CFG_LEN, block)
+    if ( (read_regs((uint16_t)(ch * REG_MAP_CH_CFG_LEN), REG_MAP_CH_CFG_LEN, block)
           != MODBUS_SLAVE_EX_NONE) ) {
         (void)SEGGER_RTT_printf(0U, "ch%u read failed\r\n", (unsigned)ch);
         return;
@@ -222,7 +222,7 @@ static void writetest_exec(void)
     wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, baseline) == MODBUS_SLAVE_EX_NONE, "cfg w");
     wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, baseline), "cfg r");
 
-    /* 2. NaN / +Inf / -Inf 在四个校准字段上全部被 EX 03 拒绝。 */
+    /* 2. NaN / +Inf / -Inf 在四个浮点配置字段上全部被 EX 03 拒绝。 */
     for ( fi = 0U; fi < 4U; ++fi ) {
         for ( vi = 0U; vi < 3U; ++vi ) {
             memcpy(buf, baseline, sizeof(baseline));
@@ -238,14 +238,21 @@ static void writetest_exec(void)
     modbus_slave_put_u16(one, 13U);
     wt_check(write_regs(1U, 1U, one) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE, "rate03");
 
-    /* 3. 跨块/跨段写入回 EX 02，且镜像不变。 */
+    /* 3. 配置区连续，但写入不能跨通道，拒绝时镜像不变。 */
     memset(buf, 0, sizeof(buf));
-    wt_check(write_regs(REG_MAP_CH_CFG_LEN, 1U, buf)
-                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "gap02");
     wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN + 1U, buf)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "cross02");
+    wt_check(write_regs(REG_MAP_CH_CFG_LEN - 1U, 2U, buf)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "edge02");
+    if ( BOARD_CHANNEL_COUNT >= 2U ) {
+        wt_check(read_regs(REG_MAP_CH_CFG_LEN, 1U, one) == MODBUS_SLAVE_EX_NONE, "ch2 r");
+    } else {
+        wt_check(read_regs(REG_MAP_CH_CFG_LEN, 1U, one)
+                     == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+                 "ch2 sku02");
+    }
     wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, baseline), "02 keep");
 
     /* 4. 单寄存器读-改-写只改目标字段。 */
@@ -332,29 +339,134 @@ static void frontend_channel(uint8_t ch)
     (void)SEGGER_RTT_printf(0U, " bits=0x%04X%04X\r\n", (unsigned)hi, (unsigned)lo);
 }
 
+/** @brief 比较通道校准镜像与线上回读。 */
+static uint8_t cal_matches(uint8_t ch,
+                           const ch_cal_t* expected,
+                           const uint8_t* expected_block)
+{
+    return (memcmp(&modbus.config.cal[ch], expected, sizeof(*expected)) == 0)
+           && read_matches(REG_MAP_CH_CAL_BASE(ch), REG_MAP_CH_CAL_LEN, expected_block);
+}
+
+/** @brief 校准写不改变生效系数、应用标志及其他通道的持久化状态。 */
+static uint8_t cal_state_matches(const ch_cal_t* active_orig,
+                                 const ch_cal_t* next_orig,
+                                 const ch_cal_t* next_active_orig,
+                                 uint8_t orig_applied,
+                                 uint8_t orig_cal_ok_mask)
+{
+    uint8_t ok = (memcmp(&modbus.active_cal[0], active_orig, sizeof(*active_orig)) == 0)
+                 && ((modbus.config.applied_mask & 1U) == orig_applied)
+                 && ((modbus.config.cal_ok_mask & (uint8_t)~1U)
+                     == (orig_cal_ok_mask & (uint8_t)~1U));
+
+#if BOARD_CHANNEL_COUNT >= 2U
+    ok = ok && (memcmp(&modbus.config.cal[1], next_orig, sizeof(*next_orig)) == 0)
+         && (memcmp(&modbus.active_cal[1], next_active_orig, sizeof(*next_active_orig)) == 0);
+#else
+    (void)next_orig;
+    (void)next_active_orig;
+#endif
+    return ok;
+}
+
+/** @brief 成功校准写清 b1、置 cal_ok 位，且不改变其他运行期状态。 */
+static uint8_t cal_write_state_matches(const ch_cal_t* active_orig,
+                                       const ch_cal_t* next_orig,
+                                       const ch_cal_t* next_active_orig,
+                                       uint8_t orig_applied,
+                                       uint8_t orig_cal_ok_mask)
+{
+    return (modbus.store.commit_failed == 0U)
+           && ((modbus.config.cal_ok_mask & 1U) != 0U)
+           && cal_state_matches(active_orig, next_orig, next_active_orig,
+                                orig_applied, orig_cal_ok_mask);
+}
+
+/** @brief 写入校准子区间，并校验镜像、回读与成功写状态。 */
+static uint8_t cal_case_ok(uint16_t addr,
+                           uint16_t count,
+                           const uint8_t* data,
+                           const ch_cal_t* expected,
+                           const uint8_t* expected_block,
+                           const ch_cal_t* active_orig,
+                           const ch_cal_t* next_orig,
+                           const ch_cal_t* next_active_orig,
+                           uint8_t orig_applied,
+                           uint8_t orig_cal_ok_mask)
+{
+    return (write_regs(addr, count, data) == MODBUS_SLAVE_EX_NONE)
+           && cal_matches(0U, expected, expected_block)
+           && cal_write_state_matches(active_orig, next_orig, next_active_orig,
+                                      orig_applied, orig_cal_ok_mask);
+}
+
+/** @brief 写回整块原系数，并校验镜像、回读与成功写状态。 */
+static uint8_t cal_restore_ok(const ch_cal_t* orig,
+                              const uint8_t* orig_block,
+                              const ch_cal_t* active_orig,
+                              const ch_cal_t* next_orig,
+                              const ch_cal_t* next_active_orig,
+                              uint8_t orig_applied,
+                              uint8_t orig_cal_ok_mask)
+{
+    return cal_case_ok(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block,
+                        orig, orig_block, active_orig, next_orig, next_active_orig,
+                        orig_applied, orig_cal_ok_mask);
+}
+
 static void caltest_exec(void)
 {
     ch_cal_t orig;
     ch_cal_t active_orig;
     ch_cal_t cand;
+    ch_cal_t next_orig;
+    ch_cal_t next_active_orig;
     uint8_t orig_block[REG_MAP_CH_CAL_LEN * 2U];
     uint8_t cand_block[REG_MAP_CH_CAL_LEN * 2U];
-    uint8_t bytes[REG_MAP_CH_CAL_LEN * 2U];
+    uint8_t next_orig_block[REG_MAP_CH_CAL_LEN * 2U];
+    uint8_t expected[REG_MAP_CH_CAL_LEN * 4U];
+    uint8_t bytes[REG_MAP_CH_CAL_LEN * 4U];
     uint8_t front_bytes[4];
+    uint8_t one[2];
     uint8_t slot;
+    uint8_t scenario;
+    uint8_t* data;
+    const char* case_tag;
+    const char* restore_tag;
+    uint16_t addr;
+    uint16_t count;
     uint8_t orig_applied;
+    uint8_t orig_cal_ok_mask;
+    uint8_t pre_invalid_cal_ok;
+    uint8_t pre_invalid_commit;
+    uint8_t cross_ok;
     uint16_t word;
     uint32_t frontend_bits;
     modbus_slave_exception_t first;
     modbus_slave_exception_t second;
     static const float test_b[CH_CAL_SLOT_COUNT] = {0.125f, 0.25f, 0.375f, 0.5f};
 
-    wt_checks    = 0U;
-    wt_failures  = 0U;
-    orig         = modbus.config.cal[0];
-    active_orig  = modbus.active_cal[0];
-    orig_applied = modbus.config.applied_mask & 1U;
+    wt_checks        = 0U;
+    wt_failures      = 0U;
+    orig             = modbus.config.cal[0];
+    active_orig      = modbus.active_cal[0];
+    orig_applied     = modbus.config.applied_mask & 1U;
+    orig_cal_ok_mask = modbus.config.cal_ok_mask;
     reg_map_cal_encode(&orig, orig_block);
+    ch_cal_identity(&next_orig);
+    ch_cal_identity(&next_active_orig);
+#if BOARD_CHANNEL_COUNT >= 2U
+    next_orig       = modbus.config.cal[1];
+    next_active_orig = modbus.active_cal[1];
+#endif
+    reg_map_cal_encode(&next_orig, next_orig_block);
+#if BOARD_CHANNEL_COUNT >= 2U
+    memcpy(expected, orig_block, sizeof(orig_block));
+    memcpy(&expected[REG_MAP_CH_CAL_LEN * 2U], next_orig_block, sizeof(next_orig_block));
+#else
+    (void)expected;
+#endif
     if ( modbus.store.db_ok == 0U ) {
         (void)SEGGER_RTT_printf(0U, "caltest: no db\r\n");
         return;
@@ -366,16 +478,27 @@ static void caltest_exec(void)
     }
 
     (void)SEGGER_RTT_WriteString(0U, "caltest start\r\n");
-    wt_check(read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE && word == 0U, "129=0");
-    wt_check(read_regs(REG_MAP_CAL_BASE, 4U, bytes) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+    wt_check(read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE && word == 0U, "81=0");
+    wt_check(read_regs(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, bytes)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "cal02r");
     wt_check(read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "M02r");
-    wt_check(write_regs(REG_MAP_CAL_BASE, 4U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+    wt_check(write_regs(REG_MAP_CAL_BASE, 4U, orig_block)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "cal02w");
-    wt_check(write_regs(REG_MAP_UNLOCK_BASE, 2U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "12902w");
+    wt_check(write_regs(REG_MAP_UNLOCK_BASE, 2U, orig_block)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "81/8202w lock");
+#if BOARD_CHANNEL_COUNT >= 2U
+    wt_check(read_regs(REG_MAP_CAL_BASE, 32U, bytes)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "cal cross02r lock");
+    wt_check(write_regs(REG_MAP_CAL_BASE, 32U, expected)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "cal cross02w lock");
+#endif
 
     wt_check(write_unlock_word(modbus_ao_cal_unlock_word(0U)) == MODBUS_SLAVE_EX_NONE, "unlock 0");
     (void)read_unlock_state(&word);
@@ -388,7 +511,7 @@ static void caltest_exec(void)
     wt_check(word == 0U, "step1");
     unlock_sequence(&first, &second);
     wt_check((first == MODBUS_SLAVE_EX_NONE) && (second == MODBUS_SLAVE_EX_NONE), "unlock 00");
-    wt_check((read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U), "129=1");
+    wt_check((read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U), "81=1");
     memcpy(&frontend_bits, &modbus.telemetry.frontend[0], sizeof(frontend_bits));
     wt_check((read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes)
               == MODBUS_SLAVE_EX_NONE)
@@ -396,27 +519,120 @@ static void caltest_exec(void)
                  && (modbus_slave_get_u16(&front_bytes[2]) == (uint16_t)(frontend_bits & 0xFFFFU)),
              "M read");
 
-    for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
-        uint16_t addr = (uint16_t)(REG_MAP_CAL_BASE + REG_MAP_CAL_SLOT_LEN * slot);
+#if BOARD_CHANNEL_COUNT >= 2U
+    wt_check(read_regs(REG_MAP_CAL_BASE, 32U, bytes) == MODBUS_SLAVE_EX_NONE, "cal cross r");
+    wt_check(memcmp(bytes, expected, sizeof(expected)) == 0, "cal cross data");
+#else
+    wt_check(read_regs(REG_MAP_CAL_BASE, 32U, bytes)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "cal sku02r");
+#endif
+    wt_check(read_regs(REG_MAP_UNLOCK_BASE, 2U, bytes)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "81/8202r pre");
 
+    for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
+        addr         = (uint16_t)(REG_MAP_CAL_BASE + REG_MAP_CAL_SLOT_LEN * slot);
         cand         = orig;
         cand.k[slot] = 1.25f;
         cand.b[slot] = test_b[slot];
         reg_map_cal_encode(&cand, cand_block);
-        wt_check(write_regs(addr, 4U, &cand_block[8U * slot]) == MODBUS_SLAVE_EX_NONE, "slot w");
-        wt_check(read_matches(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, cand_block), "slot r");
-        wt_check((modbus.store.commit_failed == 0U)
-                     && ((modbus.config.cal_ok_mask & 1U) != 0U),
-                 "fault0");
-        wt_check((modbus.config.applied_mask & 1U) == orig_applied, "applied");
-        wt_check(write_regs(addr, 4U, &orig_block[8U * slot]) == MODBUS_SLAVE_EX_NONE, "restore");
-        wt_check(read_matches(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block), "orig r");
+        wt_check(cal_case_ok(addr, 4U, &cand_block[8U * slot], &cand, cand_block,
+                              &active_orig, &next_orig, &next_active_orig,
+                              orig_applied, orig_cal_ok_mask),
+                 "slot");
+        wt_check(cal_restore_ok(&orig, orig_block, &active_orig, &next_orig,
+                                 &next_active_orig, orig_applied, orig_cal_ok_mask),
+                 "slot rt");
     }
-    wt_check(memcmp(&modbus.active_cal[0], &active_orig, sizeof(active_orig)) == 0,
-             "active keep");
 
+    /* 先用 FC16 count=2 写完整 float，建立 k=1.0 基线；随后用 FC06 单字写改为 2.0。 */
     cand      = orig;
-    cand.k[0] = 0.49f;
+    cand.k[0] = 1.0f;
+    reg_map_cal_encode(&cand, cand_block);
+    wt_check(cal_case_ok(REG_MAP_CAL_BASE, 2U, cand_block, &cand, cand_block,
+                          &active_orig, &next_orig, &next_active_orig,
+                          orig_applied, orig_cal_ok_mask),
+             "k1");
+    modbus_slave_put_u16(one, 0x4000U);
+    memcpy(&cand_block[0], one, sizeof(one));
+    reg_map_cal_decode(cand_block, &cand);
+    wt_check((cand.k[0] == 2.0f)
+                 && cal_case_ok(REG_MAP_CAL_BASE, 1U, one, &cand, cand_block,
+                                 &active_orig, &next_orig, &next_active_orig,
+                                 orig_applied, orig_cal_ok_mask),
+             "fc06 k");
+    wt_check(cal_restore_ok(&orig, orig_block, &active_orig, &next_orig,
+                             &next_active_orig, orig_applied, orig_cal_ok_mask),
+             "fc06 rt");
+
+    /* 四个可变布局用例共用写、读回、状态与恢复序列。 */
+    for ( scenario = 0U; scenario < 4U; ++scenario ) {
+        cand = orig;
+        switch ( scenario ) {
+            case 0U:
+                /* 未对齐的 4 寄存器写：其他字段由 RMW 保留。 */
+                cand.b[0]   = (orig.b[0] == 0.0f) ? 0.125f : 0.0f;
+                addr        = REG_MAP_CAL_BASE + 1U;
+                count       = 4U;
+                data        = &cand_block[2];
+                case_tag    = "unalign";
+                restore_tag = "unalign rt";
+                break;
+            case 1U:
+                /* 非 4 数量的浮点子块写，只替换 b0 的两个寄存器。 */
+                cand.b[0]   = (orig.b[0] == -0.125f) ? 0.125f : -0.125f;
+                addr        = REG_MAP_CAL_BASE + 2U;
+                count       = 2U;
+                data        = &cand_block[4];
+                case_tag    = "count2";
+                restore_tag = "count2 rt";
+                break;
+            case 2U:
+                /* 多槽写覆盖槽 0/1，槽 2/3 及另一通道保持原值。 */
+                cand.k[0] = 1.25f;
+                cand.b[0] = 0.125f;
+                cand.k[1] = 1.5f;
+                cand.b[1] = 0.25f;
+                if ( memcmp(&cand, &orig, sizeof(cand)) == 0 ) {
+                    cand.b[0] = -0.125f;
+                }
+                addr        = REG_MAP_CAL_BASE;
+                count       = 8U;
+                data        = cand_block;
+                case_tag    = "multi";
+                restore_tag = "multi rt";
+                break;
+            default:
+                /* 整通道 16 寄存器写，全部候选值仍在四个槽的合法范围内。 */
+                for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
+                    cand.k[slot] = 1.25f;
+                    cand.b[slot] = test_b[slot];
+                }
+                if ( memcmp(&cand, &orig, sizeof(cand)) == 0 ) {
+                    cand.b[0] = -0.125f;
+                }
+                addr        = REG_MAP_CAL_BASE;
+                count       = REG_MAP_CH_CAL_LEN;
+                data        = cand_block;
+                case_tag    = "whole";
+                restore_tag = "whole rt";
+                break;
+        }
+        reg_map_cal_encode(&cand, cand_block);
+        wt_check(cal_case_ok(addr, count, data, &cand, cand_block,
+                              &active_orig, &next_orig, &next_active_orig,
+                              orig_applied, orig_cal_ok_mask),
+                 case_tag);
+        wt_check(cal_restore_ok(&orig, orig_block, &active_orig, &next_orig,
+                                 &next_active_orig, orig_applied, orig_cal_ok_mask),
+                 restore_tag);
+    }
+
+    pre_invalid_cal_ok = modbus.config.cal_ok_mask;
+    pre_invalid_commit = modbus.store.commit_failed;
+    cand               = orig;
+    cand.k[0]          = 0.49f;
     reg_map_cal_encode(&cand, cand_block);
     wt_check(write_regs(REG_MAP_CAL_BASE, 4U, cand_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
              "k03");
@@ -430,21 +646,35 @@ static void caltest_exec(void)
     reg_map_cal_encode(&cand, cand_block);
     wt_check(write_regs(REG_MAP_CAL_BASE, 4U, cand_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
              "nan03");
-    wt_check(write_regs(REG_MAP_CAL_BASE, 1U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
-             "count1");
-    wt_check(write_regs(REG_MAP_CAL_BASE + 1U, 4U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
-             "align03");
-    wt_check(write_regs(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block)
-                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
-             "whole03");
-    wt_check(write_regs(REG_MAP_CAL_BASE + REG_MAP_CH_CAL_LEN - 2U, 4U, orig_block)
+    modbus_slave_put_u16(one, 0x7FC0U);
+    wt_check(write_regs(REG_MAP_CAL_BASE, 1U, one) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
+             "nan word03");
+    wt_check(cal_matches(0U, &orig, orig_block)
+                 && cal_state_matches(&active_orig, &next_orig, &next_active_orig,
+                                      orig_applied, orig_cal_ok_mask)
+                 && (modbus.config.cal_ok_mask == pre_invalid_cal_ok)
+                 && (modbus.store.commit_failed == pre_invalid_commit),
+             "invalid keep");
+
+    cross_ok = (write_regs(REG_MAP_CAL_BASE + 14U, 4U, orig_block)
+                == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS)
+               && cal_matches(0U, &orig, orig_block)
+               && cal_state_matches(&active_orig, &next_orig, &next_active_orig,
+                                    orig_applied, orig_cal_ok_mask)
+               && (modbus.config.cal_ok_mask == pre_invalid_cal_ok)
+               && (modbus.store.commit_failed == pre_invalid_commit);
+#if BOARD_CHANNEL_COUNT >= 2U
+    cross_ok = cross_ok && cal_matches(1U, &next_orig, next_orig_block);
+#endif
+    wt_check(cross_ok, "cal cross02w unlock");
+    wt_check(write_regs(REG_MAP_UNLOCK_BASE, 2U, orig_block)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "cross02");
-    wt_check(write_regs(REG_MAP_UNLOCK_BASE, 2U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "12902w");
+             "81/8202w unlock");
+    wt_check(read_regs(REG_MAP_UNLOCK_BASE, 2U, bytes)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "81/8202r post");
     (void)write_unlock_word(0x1234U);
     wt_check((read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U), "u keep");
-    wt_check(read_matches(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block), "cal keep");
     wt_report("caltest");
 }
 

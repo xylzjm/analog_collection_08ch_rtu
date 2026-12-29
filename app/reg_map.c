@@ -9,30 +9,22 @@
 #include <string.h>
 
 /*
- * 唯一的寄存器映射。保持寄存器含通道配置 16n、设备 128、解锁 129 与
- * 每通道 16 寄存器的校准表；输入寄存器保留紧凑布局 0..26，并为每通道
- * 单独建立未校准前端物理量 2 寄存器跨度。通道行由 board_config.h 派生。
+ * 唯一的寄存器映射。保持寄存器含 0..79 的连续通道配置、80 设备、81 解锁与
+ * 82..209 的连续校准表；输入寄存器保留紧凑布局 0..26，并为每通道单独建立
+ * 未校准前端物理量 2 寄存器跨度。地址几何固定，SKU 只过滤未装配通道。
  */
-/** @brief 不属于任何通道的跨度的通道字段。 */
+/** @brief 非单通道跨度的通道字段。 */
 #define SPAN_NO_CHANNEL 0xFFU
 
-/** @brief 通道配置块之间的地址步进（保持寄存器）。 */
-#define SPAN_HOLDING_STRIDE 16U
-
 static const reg_span_t spans[] = {
-#define X(pos)                                                   \
-    {REG_SPACE_HOLDING, (uint16_t)((pos) * SPAN_HOLDING_STRIDE), \
-     REG_MAP_CH_CFG_LEN, REG_SPAN_CH_CFG, (uint8_t)(pos)},
-    BOARD_POSITIONS(X)
-#undef X
-        {REG_SPACE_HOLDING, REG_MAP_DEV_BASE, 1U, REG_SPAN_DEV, SPAN_NO_CHANNEL},
+    {REG_SPACE_HOLDING, 0U, (uint16_t)(BOARD_POSITION_COUNT * REG_MAP_CH_CFG_LEN),
+     REG_SPAN_CH_CFG, SPAN_NO_CHANNEL},
+    {REG_SPACE_HOLDING, REG_MAP_DEV_BASE, 1U, REG_SPAN_DEV, SPAN_NO_CHANNEL},
     {REG_SPACE_HOLDING, REG_MAP_UNLOCK_BASE, 1U, REG_SPAN_UNLOCK, SPAN_NO_CHANNEL},
-#define X(pos)                                                        \
-    {REG_SPACE_HOLDING, REG_MAP_CH_CAL_BASE(pos), REG_MAP_CH_CAL_LEN, \
-     REG_SPAN_CH_CAL, (uint8_t)(pos)},
-    BOARD_POSITIONS(X)
-#undef X
-        {REG_SPACE_INPUT, 0U, REG_MAP_INPUT_LEN, REG_SPAN_INPUT, SPAN_NO_CHANNEL},
+    {REG_SPACE_HOLDING, REG_MAP_CAL_BASE,
+     (uint16_t)(BOARD_POSITION_COUNT * REG_MAP_CH_CAL_LEN),
+     REG_SPAN_CH_CAL, SPAN_NO_CHANNEL},
+    {REG_SPACE_INPUT, 0U, REG_MAP_INPUT_LEN, REG_SPAN_INPUT, SPAN_NO_CHANNEL},
 #define X(pos)                                                                \
     {REG_SPACE_INPUT, REG_MAP_CH_FRONTEND_BASE(pos), REG_MAP_FRONTEND_CH_LEN, \
      REG_SPAN_FRONTEND, (uint8_t)(pos)},
@@ -40,14 +32,15 @@ static const reg_span_t spans[] = {
 #undef X
 };
 
-/* 编译期守卫：每位置有配置/校准/前端三行，再加设备、解锁与原输入区。 */
-Q_ASSERT_STATIC((sizeof(spans) / sizeof(spans[0]))
-                == ((BOARD_POSITION_COUNT * 3U) + 3U));
+/* 编译期守卫：配置、设备、解锁、校准与输入各一行，再加每位置一个前端跨度。 */
+Q_ASSERT_STATIC((sizeof(spans) / sizeof(spans[0])) == (BOARD_POSITION_COUNT + 5U));
+Q_ASSERT_STATIC(REG_MAP_DEV_BASE == BOARD_POSITION_COUNT * REG_MAP_CH_CFG_LEN);
+Q_ASSERT_STATIC(REG_MAP_UNLOCK_BASE == REG_MAP_DEV_BASE + 1U);
+Q_ASSERT_STATIC(REG_MAP_CAL_BASE == REG_MAP_UNLOCK_BASE + 1U);
 Q_ASSERT_STATIC(REG_MAP_SYS_BASE == (BOARD_POSITION_COUNT * REG_MAP_CH_IN_STRIDE));
 Q_ASSERT_STATIC(REG_MAP_INPUT_LEN == (REG_MAP_SYS_BASE + REG_MAP_SYS_LEN));
-Q_ASSERT_STATIC(REG_MAP_CH_CAL_LEN == SPAN_HOLDING_STRIDE);
 Q_ASSERT_STATIC(REG_MAP_HOLDING_LEN
-                == (REG_MAP_CAL_BASE + (BOARD_POSITION_COUNT * REG_MAP_CH_CAL_LEN)));
+                == REG_MAP_CAL_BASE + BOARD_POSITION_COUNT * REG_MAP_CH_CAL_LEN);
 Q_ASSERT_STATIC(REG_MAP_FRONTEND_BASE == REG_MAP_INPUT_LEN);
 Q_ASSERT_STATIC(REG_MAP_FRONTEND_END
                 == (REG_MAP_FRONTEND_BASE + (BOARD_POSITION_COUNT * REG_MAP_FRONTEND_CH_LEN)));
@@ -105,13 +98,20 @@ static const reg_span_t* reg_map_find(reg_space_t space,
         if ( span->space != space ) {
             continue;
         }
-        /* 未装配的通道位置不属于映射：表描述的是 8 位置板级布局，由 SKU
-         * 装配情况过滤。 */
-        if ( ((span->kind == REG_SPAN_CH_CFG)
-              || (span->kind == REG_SPAN_CH_CAL)
-              || (span->kind == REG_SPAN_FRONTEND))
+        /* 前端按通道号过滤；配置与校准单跨度按已装配通道的前缀过滤。 */
+        if ( (span->kind == REG_SPAN_FRONTEND)
              && (span->channel >= BOARD_CHANNEL_COUNT) ) {
             continue;
+        }
+        if ( span->kind == REG_SPAN_CH_CFG ) {
+            if ( end > ((uint32_t)BOARD_CHANNEL_COUNT * (uint32_t)REG_MAP_CH_CFG_LEN) ) {
+                continue;
+            }
+        } else if ( span->kind == REG_SPAN_CH_CAL ) {
+            if ( end > ((uint32_t)REG_MAP_CAL_BASE
+                        + ((uint32_t)BOARD_CHANNEL_COUNT * (uint32_t)REG_MAP_CH_CAL_LEN)) ) {
+                continue;
+            }
         }
         if ( span->kind == REG_SPAN_INPUT ) {
             /* 输入区单跨度：少通道 SKU 的未装配通道区间不属于映射，系统区
@@ -185,18 +185,6 @@ bool reg_map_cal_touches(reg_space_t space,
         return range_touches(start, count, REG_MAP_FRONTEND_BASE, REG_MAP_FRONTEND_END);
     }
     return false;
-}
-
-bool reg_map_cal_write_valid(uint16_t start,
-                             uint16_t count)
-{
-    if ( (count != REG_MAP_CAL_SLOT_LEN) || (start < REG_MAP_CAL_BASE) ) {
-        return false;
-    }
-    if ( ((uint32_t)start + (uint32_t)count) > REG_MAP_HOLDING_LEN ) {
-        return false;
-    }
-    return (((uint32_t)start - (uint32_t)REG_MAP_CAL_BASE) % REG_MAP_CAL_SLOT_LEN) == 0U;
 }
 
 void reg_map_ch_encode(const ch_config_t* cfg,

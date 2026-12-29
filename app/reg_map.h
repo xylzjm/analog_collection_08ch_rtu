@@ -23,17 +23,17 @@ extern "C" {
 /* 几何                                                                       */
 /*----------------------------------------------------------------------------*/
 
-/** @brief 每个通道配置块的寄存器数（保持寄存器）。 */
+/** @brief 每通道配置块长度；CHn 基址 = 10*(n-1)，连续覆盖 0..79。 */
 #define REG_MAP_CH_CFG_LEN 10U
 
-/** @brief 设备寄存器块的基址（保持寄存器）。 */
-#define REG_MAP_DEV_BASE 128U
+/** @brief 从站地址基址寄存器（保持寄存器 80）。 */
+#define REG_MAP_DEV_BASE (BOARD_POSITION_COUNT * REG_MAP_CH_CFG_LEN)
 
-/** @brief 工厂校准解锁控制寄存器地址（保持寄存器）。 */
-#define REG_MAP_UNLOCK_BASE 129U
+/** @brief 工厂校准解锁控制寄存器（保持寄存器 81）。 */
+#define REG_MAP_UNLOCK_BASE (REG_MAP_DEV_BASE + 1U)
 
-/** @brief 工厂校准系数表的首地址（保持寄存器）。 */
-#define REG_MAP_CAL_BASE 130U
+/** @brief 工厂校准系数表的首地址（保持寄存器 82）。 */
+#define REG_MAP_CAL_BASE (REG_MAP_UNLOCK_BASE + 1U)
 
 /** @brief 每个工厂校准槽的寄存器数（k float32 + b float32）。 */
 #define REG_MAP_CAL_SLOT_LEN 4U
@@ -41,8 +41,9 @@ extern "C" {
 /** @brief 每个通道的工厂校准块寄存器数（4 槽）。 */
 #define REG_MAP_CH_CAL_LEN 16U
 
-/** @brief 保持寄存器总长度（地址 0..257）。 */
-#define REG_MAP_HOLDING_LEN 258U
+/** @brief 保持寄存器总长度（地址 0..209）。 */
+#define REG_MAP_HOLDING_LEN \
+    (REG_MAP_CAL_BASE + (BOARD_POSITION_COUNT * REG_MAP_CH_CAL_LEN))
 
 /** @brief 每个通道遥测块的寄存器数（输入寄存器：float32 + 状态）。 */
 #define REG_MAP_CH_IN_LEN 3U
@@ -89,21 +90,21 @@ typedef enum {
 
 /** @brief 跨度种类：驱动编解码派发。 */
 typedef enum {
-    REG_SPAN_CH_CFG = 0, /**< 通道配置块（10 个寄存器）。 */
+    REG_SPAN_CH_CFG = 0, /**< 连续通道配置区（每通道 10 个寄存器）。 */
     REG_SPAN_DEV,        /**< 设备寄存器（从站地址基址）。 */
-    REG_SPAN_UNLOCK,     /**< 出厂校准解锁状态/控制寄存器 129。 */
-    REG_SPAN_CH_CAL,     /**< 通道出厂校准块（16 个寄存器）。 */
+    REG_SPAN_UNLOCK,     /**< 出厂校准解锁状态/控制寄存器 81。 */
+    REG_SPAN_CH_CAL,     /**< 连续通道出厂校准区（每通道 16 个寄存器）。 */
     REG_SPAN_INPUT,      /**< 原输入区（27 个寄存器连续布局）。 */
     REG_SPAN_FRONTEND    /**< 通道未校准前端物理量（2 个寄存器）。 */
 } reg_span_kind_t;
 
-/** @brief 一个连续的已映射区域（跨度）。 */
+/** @brief 一个连续的已映射区域（跨度）；配置与校准表分别覆盖全部板位。 */
 typedef struct {
     reg_space_t space;    /**< 本跨度所属的数据空间。 */
     uint16_t base;        /**< 首地址（0 基）。 */
     uint16_t n;           /**< 长度，单位寄存器或位。 */
     reg_span_kind_t kind; /**< 跨度种类；驱动编解码派发。 */
-    uint8_t channel;      /**< 通道号，0 基；非通道跨度为 0xFF。 */
+    uint8_t channel;      /**< 通道号，0 基；前端携带通道号，其余为 0xFF。 */
 } reg_span_t;
 
 /**
@@ -123,7 +124,7 @@ modbus_slave_exception_t reg_map_check(reg_space_t space,
                                        uint16_t count,
                                        const reg_span_t** out);
 
-/** @brief 通道校准块基址 = 130 + 16*ch（ch 为 0 基）。 */
+/** @brief 通道校准块基址 = 82 + 16*ch（ch 为 0 基）。 */
 #define REG_MAP_CH_CAL_BASE(ch) \
     ((uint16_t)(REG_MAP_CAL_BASE + REG_MAP_CH_CAL_LEN * (uint16_t)(ch)))
 
@@ -137,22 +138,11 @@ modbus_slave_exception_t reg_map_check(reg_space_t space,
  * @param space 保持寄存器或输入寄存器空间。
  * @param start 首地址（0 基）。
  * @param count 寄存器数量；0 不触及，由 reg_map_check() 拒绝。
- * @return 锁定态需保护的 130..257 或 27..42 被触及时返回 true，否则 false。
+ * @return 锁定态需保护的 82..209 或 27..42 被触及时返回 true，否则 false。
  */
 bool reg_map_cal_touches(reg_space_t space,
                          uint16_t start,
                          uint16_t count);
-
-/**
- * @brief 判断工厂校准写入是否为完整且槽对齐的 4 寄存器记录。
- *
- * @param start 首地址（0 基）。
- * @param count 寄存器数量。
- * @return 地址位于 130..257、count=4 且相对校准表基址按 4 对齐时返回 true。
- * @note 只判断记录形状与总范围；SKU 装配、跨 span 和解锁状态仍由调用边界检查。
- */
-bool reg_map_cal_write_valid(uint16_t start,
-                             uint16_t count);
 
 /*----------------------------------------------------------------------------*/
 /* 通道配置块编解码（10 个寄存器）                                            */

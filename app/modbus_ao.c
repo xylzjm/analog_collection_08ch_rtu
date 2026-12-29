@@ -554,11 +554,20 @@ static modbus_slave_exception_t input(void* ctx,
     return MODBUS_SLAVE_EX_NONE;
 }
 
+/** @brief 判断相对区间是否完整落在单个通道块内；调用前已由
+ * reg_map_check() 校验范围与 count>=1。 */
+static bool range_in_one_channel(uint16_t rel, uint16_t count, uint16_t stride)
+{
+    return ((uint32_t)rel / (uint32_t)stride)
+           == (((uint32_t)rel + (uint32_t)count - 1U) / (uint32_t)stride);
+}
+
 /**
  * @brief 保持寄存器写入流水线：校验、固化、然后更新。
  *
  * 配置写入以帧为单位原子：固化成功且回读一致之前，既不更新镜像也不
- * 上报。校准写仅换目标槽、提交 KV 与更新镜像，不发布运行期配置事件。
+ * 上报。校准写可覆盖单通道内任意完整寄存器子区间，仅更新镜像与 KV，
+ * 不发布运行期配置事件。
  */
 static modbus_slave_exception_t holding_write(modbus_ao_t* me,
                                               uint16_t start,
@@ -571,7 +580,7 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
     if ( span->kind == REG_SPAN_DEV ) {
         uint16_t addr_base = reg_map_dev_decode(buffer);
 
-        /* 寄存器 128 与 KV 只保存基址；注入的拨码码在 address() 合成线上地址。 */
+        /* 寄存器 80 与 KV 只保存基址；注入的拨码码在 address() 合成线上地址。 */
         if ( !addr_valid(addr_base) ) {
             return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
         }
@@ -604,15 +613,18 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
     }
 
     if ( span->kind == REG_SPAN_CH_CAL ) {
-        uint8_t ch   = span->channel;
-        uint16_t off = (uint16_t)(start - span->base);
+        uint16_t rel;
         uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
         ch_cal_t cand;
+        uint8_t ch;
+        uint16_t off;
 
-        if ( !reg_map_cal_write_valid(start, count) ) {
-            return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
+        rel = (uint16_t)(start - REG_MAP_CAL_BASE);
+        if ( !range_in_one_channel(rel, count, (uint16_t)REG_MAP_CH_CAL_LEN) ) {
+            return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
         }
-
+        ch   = (uint8_t)(rel / REG_MAP_CH_CAL_LEN);
+        off  = (uint16_t)(rel % REG_MAP_CH_CAL_LEN);
         cand = me->config.cal[ch];
         reg_map_cal_encode(&cand, block);
         memcpy(&block[2U * off], buffer, 2U * count);
@@ -631,13 +643,21 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
     }
 
     {
-        uint8_t ch = span->channel;
+        uint16_t rel;
+        uint8_t ch;
+        uint16_t off;
         uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
         ch_config_t cand;
 
+        rel = start;
+        if ( !range_in_one_channel(rel, count, (uint16_t)REG_MAP_CH_CFG_LEN) ) {
+            return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
+        }
+        ch  = (uint8_t)(rel / REG_MAP_CH_CFG_LEN);
+        off = (uint16_t)(rel % REG_MAP_CH_CFG_LEN);
         /* 读-改-写：任何单寄存器写入都能正确落位。 */
         reg_map_ch_encode(&me->config.cfg[ch], block);
-        memcpy(&block[2U * (uint16_t)(start - span->base)], buffer, 2U * count);
+        memcpy(&block[2U * off], buffer, 2U * count);
         reg_map_ch_decode(block, &cand);
         if ( !config_validate(&cand) ) {
             return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
@@ -670,7 +690,7 @@ static modbus_slave_exception_t holding(void* ctx,
     const reg_span_t* span = NULL;
     modbus_slave_exception_t ex;
 
-    /* 129 是独立单寄存器跨度；129/130 跨 span 的多寄存器请求一律 EX02。 */
+    /* 81 是独立单寄存器跨度；81/82 跨 span 的多寄存器请求一律 EX02。 */
     if ( (me->cal_unlocked == 0U)
          && reg_map_cal_touches(REG_SPACE_HOLDING, start, count) ) {
         return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
@@ -685,19 +705,55 @@ static modbus_slave_exception_t holding(void* ctx,
         return holding_write(me, start, span, count, buffer);
     }
 
-    {
+    if ( span->kind == REG_SPAN_CH_CFG ) {
+        uint16_t pos;
+        uint16_t rel;
+        uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
+
+        pos = 0U;
+        rel = start;
+        while ( pos < count ) {
+            uint8_t ch  = (uint8_t)(rel / REG_MAP_CH_CFG_LEN);
+            uint16_t in = (uint16_t)(rel % REG_MAP_CH_CFG_LEN);
+            uint16_t n  = (uint16_t)(count - pos);
+
+            if ( n > (uint16_t)(REG_MAP_CH_CFG_LEN - in) ) {
+                n = (uint16_t)(REG_MAP_CH_CFG_LEN - in);
+            }
+            reg_map_ch_encode(&me->config.cfg[ch], block);
+            memcpy(&buffer[2U * pos], &block[2U * in], 2U * n);
+            pos = (uint16_t)(pos + n);
+            rel = (uint16_t)(rel + n);
+        }
+    } else if ( span->kind == REG_SPAN_CH_CAL ) {
+        uint16_t rel;
+        uint16_t pos;
         uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
 
-        if ( span->kind == REG_SPAN_CH_CFG ) {
-            reg_map_ch_encode(&me->config.cfg[span->channel], block);
-        } else if ( span->kind == REG_SPAN_CH_CAL ) {
-            reg_map_cal_encode(&me->config.cal[span->channel], block);
-        } else if ( span->kind == REG_SPAN_UNLOCK ) {
+        rel = (uint16_t)(start - REG_MAP_CAL_BASE);
+        pos = 0U;
+        while ( pos < count ) {
+            uint8_t ch  = (uint8_t)(rel / REG_MAP_CH_CAL_LEN);
+            uint16_t in = (uint16_t)(rel % REG_MAP_CH_CAL_LEN);
+            uint16_t n  = (uint16_t)(count - pos);
+
+            if ( n > (uint16_t)(REG_MAP_CH_CAL_LEN - in) ) {
+                n = (uint16_t)(REG_MAP_CH_CAL_LEN - in);
+            }
+            reg_map_cal_encode(&me->config.cal[ch], block);
+            memcpy(&buffer[2U * pos], &block[2U * in], 2U * n);
+            pos = (uint16_t)(pos + n);
+            rel = (uint16_t)(rel + n);
+        }
+    } else {
+        uint8_t block[2];
+
+        if ( span->kind == REG_SPAN_UNLOCK ) {
             reg_map_dev_encode(me->cal_unlocked, block);
         } else {
             reg_map_dev_encode(me->config.addr, block);
         }
-        memcpy(buffer, &block[2U * (uint16_t)(start - span->base)], 2U * count);
+        memcpy(buffer, block, 2U);
     }
     return MODBUS_SLAVE_EX_NONE;
 }
