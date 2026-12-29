@@ -162,7 +162,7 @@ modbus_slave_exception_t reg_map_check(reg_space_t space,
     return MODBUS_SLAVE_EX_NONE;
 }
 
-/** @brief 判断半开地址区间是否触及受保护的半开区间。 */
+/** @brief 判断半开地址区间是否触及受保护的非空半开区间。 */
 static bool range_touches(uint16_t start,
                           uint16_t count,
                           uint16_t base,
@@ -170,8 +170,42 @@ static bool range_touches(uint16_t start,
 {
     uint32_t request_end = (uint32_t)start + (uint32_t)count;
 
-    return (count != 0U) && ((uint32_t)start < (uint32_t)end)
+    return (base < end) && (count != 0U) && ((uint32_t)start < (uint32_t)end)
            && (request_end > (uint32_t)base);
+}
+
+modbus_slave_exception_t reg_map_holding_read_check(uint16_t start,
+                                                    uint16_t count)
+{
+    uint16_t cfg_end = (uint16_t)(BOARD_CHANNEL_COUNT * REG_MAP_CH_CFG_LEN);
+    uint16_t cal_end = (uint16_t)(REG_MAP_CAL_BASE
+                                  + (BOARD_CHANNEL_COUNT * REG_MAP_CH_CAL_LEN));
+
+    if ( (count == 0U) || (((uint32_t)start + count) > REG_MAP_HOLDING_LEN) ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
+    }
+    if ( range_touches(start, count, cfg_end, REG_MAP_DEV_BASE)
+         || range_touches(start, count, cal_end, REG_MAP_HOLDING_LEN) ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
+    }
+    return MODBUS_SLAVE_EX_NONE;
+}
+
+modbus_slave_exception_t reg_map_input_read_check(uint16_t start,
+                                                  uint16_t count)
+{
+    uint16_t ch_end       = (uint16_t)(BOARD_CHANNEL_COUNT * REG_MAP_CH_IN_STRIDE);
+    uint16_t frontend_end = (uint16_t)(REG_MAP_FRONTEND_BASE
+                                       + (BOARD_CHANNEL_COUNT * REG_MAP_FRONTEND_CH_LEN));
+
+    if ( (count == 0U) || (((uint32_t)start + count) > REG_MAP_FRONTEND_END) ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
+    }
+    if ( range_touches(start, count, ch_end, REG_MAP_SYS_BASE)
+         || range_touches(start, count, frontend_end, REG_MAP_FRONTEND_END) ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
+    }
+    return MODBUS_SLAVE_EX_NONE;
 }
 
 bool reg_map_cal_touches(reg_space_t space,
@@ -328,7 +362,7 @@ void reg_map_input_encode(const float* value,
         } else if ( addr == (REG_MAP_SYS_BASE + 2U) ) {
             word = fault_word;
         } else {
-            word = 0U; /* 防御：越界地址不会来自 reg_map_check() */
+            word = 0U; /* 防御：调用方已校验地址位于输入区 0..26 */
         }
         modbus_slave_put_u16(&buf[2U * i], word);
     }

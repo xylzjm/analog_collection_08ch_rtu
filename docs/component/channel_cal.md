@@ -36,7 +36,8 @@ KV 读入与协议写入均在边界调用 `ch_cal_validate()`，无独立 KV �
   （含 CRC 坏键）及可读损坏均回退 identity，并清 `config.cal_ok_mask` 对应位（b2）；成功重写后置位。
 - 空盘首次启动由 `param_defaults` 预写 `cal/ch0..7` identity；加载失败不再静默。
 - 内部调用方传非空对象地址；本模块不为不可达路径添加重复 NULL/范围兜底。
-- 纯模块本身不保存解锁状态；解锁魔数和 RAM 生命周期只在 `modbus_ao.c`。
+- 纯模块本身不保存解锁状态；解锁魔数和 RAM 生命周期只在 `modbus_ao.c`。锁定只限制校准区
+  82..209 的写入，读取校准系数与前端 M 不经过本模块，也不受锁定限制。
 
 宿主 `tests/test_channel_cal.c` 覆盖 `ch_cal_t` 32 B 布局、恒等、每槽 k/b 边界、NaN/Inf，
 以及 `ch_config_t/ch_cal_t/measure_evt_t/config_set_evt_t` 与池块尺寸。

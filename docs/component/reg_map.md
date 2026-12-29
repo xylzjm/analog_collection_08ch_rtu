@@ -21,7 +21,8 @@
 
 coil/discrete 空间没有任何跨度。通道配置与工厂校准各自只有一条覆盖全部板位的连续跨度，
 不再每通道一条；只有前端按板位逐条展开，总行数为 `BOARD_POSITION_COUNT+5`，由
-`Q_ASSERT_STATIC` 编译期守卫。
+`Q_ASSERT_STATIC` 编译期守卫。跨度表只描述映射几何与写路径边界，读取可以跨跨度，
+见第 2 节。
 
 - **几何固定**：地址与长度只由 `BOARD_POSITION_COUNT` 决定，不随 SKU 的
   `BOARD_CHANNEL_COUNT` 变化，未装配板位的地址不会前移或压缩。几何常量包括
@@ -46,31 +47,55 @@ coil/discrete 空间没有任何跨度。通道配置与工厂校准各自只有
 - **原输入区**：`REG_SPAN_INPUT` 保留少通道区间过滤——当 `BOARD_CHANNEL_COUNT*3 < 24`
   且请求起始于 24 之前、末端越过 `BOARD_CHANNEL_COUNT*3` 时返回 NULL，即排除未装配通道
   区间 `[BOARD_CHANNEL_COUNT*3, 24)`；系统区 24..26 固定有效，从 24 起始的请求不受此过滤。
+  输入空间的读路径已改由 `reg_map_input_read_check()` 覆盖（含前端未装配区间），本过滤只剩
+  `reg_map_check()` 自身的语义。
 
 满配 8 通道下 holding 0..209 与 input 0..42 各自连续铺满，没有未定义空档。
 `reg_map_check(space,start,count,out)` 返回异常码及命中跨度：coil/discrete 空间完全没有
 跨度，直接返回 EX 01（`MODBUS_SLAVE_EX_ILLEGAL_FUNCTION`）；其余空间经 `reg_map_find()`
-命中返回 EX 00 并回填跨度，未命中（含 `count==0`）返回 EX 02：
+命中返回 EX 00 并回填跨度，未命中（含 `count==0`）返回 EX 02。它要求请求完整落在单个
+跨度内，是**写路径与跨度定位**的判据：
 
 | 情形 | 码 | 归属 |
 | --- | --- | --- |
 | coil/discrete 空间（无跨度） | EX 01 | `reg_map_check` |
-| `count==0`、越界、跨独立跨度（80/81、81/82、原输入区与前端之间）、未装配通道或跨入未装配区 | EX 02 | `reg_map_check` |
-| 跨通道读（0..79 或 82..209 单跨度内的任意连续范围） | 合法命中 | — |
+| `count==0`、越界、写路径跨独立跨度（80/81、81/82）、未装配通道或跨入未装配区 | EX 02 | `reg_map_check`（写路径） |
+| 跨通道/跨跨度读（保持 0..209、输入 0..42 的任意合法连续区间） | 合法 | `reg_map_holding_read_check` / `reg_map_input_read_check` |
+| 读越出 0..209 / 0..42、未装配通道前缀或跨入未装配区 | EX 02 | `reg_map_holding_read_check` / `reg_map_input_read_check` |
 | 跨通道写 | EX 02 | `app/modbus_ao.c::holding_write()` 的 `range_in_one_channel()` |
-| 锁定状态访问 82..209 或 27..42 | EX 02 | `modbus_ao.c` 协议边界 |
+| 未解锁时写入范围触及 82..209 | EX 02 | `app/modbus_ao.c::holding()` 的写分支 |
 | 命中但写值语义非法 | EX 03 | `modbus_ao.c` 的 config/cal/addr 校验与写入规则 |
 | 固化/读回失败 | EX 04 | `modbus_ao.c` 写事务 |
 
-`reg_map_check()` 只保证请求完整落在单个跨度内并处理 SKU，因此**跨通道读是合法的**：
-配置 0..79 与校准 82..209 各为一条连续跨度，其中任意连续范围（例如一条 FC03 起始 0、
-数量 80）都能命中。**跨通道写的 EX 02 不由 `reg_map_check()` 保证**：配置写与校准写在
-`app/modbus_ao.c::holding_write()` 内由 `range_in_one_channel(rel,count,stride)` 检查起止
-是否落在同一通道块（配置 stride=10、校准 stride=16），跨通道写返回 EX 02；读-改-写候选
-生成、整通道校验（`config_validate()`/`ch_cal_validate()`）与 count 也由 `holding_write()`
-完成。81 是单寄存器跨度，80/81 或 81/82 跨 span 请求均为 EX 02，不受锁定状态影响。
-`reg_map_cal_touches(space,start,count)` 是纯范围判断，用于锁定边界；它不读取解锁状态，
-`count==0` 时不触及。
+### 读路径的两个纯范围校验
+
+读取完全放开跨跨度，且不受锁定状态影响，因此读写不再共用 `reg_map_check()`：
+
+- `reg_map_holding_read_check(start,count)`：FC03 读专用的纯范围/SKU 前缀校验。要求
+  `[start,start+count)` 完整落在 `0..REG_MAP_HOLDING_LEN`（0..209）内，**允许跨越**
+  配置 0..79 / 设备 80 / 解锁 81 / 校准 82..209 的跨度边界；`count==0`、越出 0..209、
+  未装配通道前缀或跨入未装配区返回 EX 02。例如一条 FC03 起始 0、数量 82 一次读到配置 +
+  设备 + 解锁。
+- `reg_map_input_read_check(start,count)`：FC04 读专用的纯范围/SKU 前缀校验。要求
+  `[start,start+count)` 完整落在 `0..43` 内，允许跨越系统区 24..26 到前端区 27..42、
+  以及各通道前端块；`count==0`、越出 0..42、未装配通道区间 `[3*n,24)` 或未装配前端区间
+  `[27+2n,43)`（n 为 `BOARD_CHANNEL_COUNT`）及跨入这些区间的请求返回 EX 02。默认 8 通道下
+  起始 0、数量 43 一条命令读完 0..42。
+
+coil/discrete 空间没有读 helper，仍由 `reg_map_check()` 回 EX 01。
+
+两个 helper 都不读取解锁状态，也不做区段切分；命中后由 `modbus_ao.c` 按地址分段拼装：
+`holding()` 读依次覆盖配置 / 设备 80 / 解锁 81 / 校准四类寄存器，
+`input()` 读在 `start < 27` 时先用 `reg_map_input_encode()` 编码 0..26 部分，剩余部分
+（或 `start >= 27` 时的全部）再用 `reg_map_frontend_encode()` 按通道块编码。
+`spans[]` 与 `reg_map_check()` 的映射本身保持不变。跨通道写的 EX 02 不由
+`reg_map_check()` 保证：配置写与校准写在 `app/modbus_ao.c::holding_write()` 内由
+`range_in_one_channel(rel,count,stride)` 检查起止是否落在同一通道块（配置 stride=10、
+校准 stride=16），跨通道写返回 EX 02；读-改-写候选生成、整通道校验
+（`config_validate()`/`ch_cal_validate()`）与 count 也由 `holding_write()` 完成。
+81 是单寄存器跨度，写入跨 80/81 或 81/82 的请求为 EX 02，同一范围的读取合法。
+`reg_map_cal_touches(space,start,count)` 是纯范围判断，只用于写分支的锁定边界；
+它不读取解锁状态，`count==0` 时不触及。
 
 ## 3. 编解码
 
@@ -83,7 +108,9 @@ coil/discrete 空间没有任何跨度。通道配置与工厂校准各自只有
   映射层逐位透传 NaN/Inf；限幅由 `ch_cal_validate()` 在协议/KV 边界执行。
 - **原输入区**：`reg_map_input_encode(...)` 的 0..26 布局不变，仍按测量值/状态/冷端/故障字编码。
 - **前端扩展区**：`reg_map_frontend_encode(frontend,start,count,buf)` 按绝对地址编码一个
-  单通道 float32 或部分字，调用前必须经 `reg_map_check()` 命中 FRONTEND 跨度。
+  或多个相邻通道的 float32 或部分字（27..42 连续），调用前必须经
+  `reg_map_input_read_check()` 校验；`input()` 在 start<27 时先编码 0..26，再用它编码剩余
+  前端区间；start>=27 时一次调用覆盖全部请求（可跨通道块）。
 - 所有浮点寄存器对的高字都位于低地址。
 
 ## 4. 故障字与相邻纯模块
@@ -94,6 +121,8 @@ coil/discrete 空间没有任何跨度。通道配置与工厂校准各自只有
 已迁出：通道状态类型 → `app.h`；线位映射 → `channel_ao.c`；工厂系数恒等/限幅 →
 `app/channel_cal.h/.c`（KV 值直接为 32 B `ch_cal_t`，无记录编解码）；解锁魔数、RAM 状态与写事务 → `modbus_ao.c`。
 
-验证：`tests/test_reg_map.c` 覆盖跨度穷举、81/82 与 210 越界、SKU 过滤与装配边界、
-锁定范围判断、校准和前端编解码、原 0..26 布局及规范 NaN；`tests/test_channel_cal.c` 覆盖系数限幅、
-32 B `ch_cal_t` 布局与事件尺寸。
+验证：`tests/test_reg_map.c` 覆盖跨度穷举、写路径 81/82 边界与 210 越界、SKU 过滤与装配边界、
+`reg_map_holding_read_check()`/`reg_map_input_read_check()` 的跨跨度读与越界/未装配拒绝、
+锁定范围判断、校准和前端编解码、原 0..26 布局及规范 NaN；`tests/test_channel_cal.c` 覆盖
+系数限幅、32 B `ch_cal_t` 布局与事件尺寸。上板 `app_test/modbus_ao_test` 的 `caltest`
+覆盖锁定下读校准区与前端成功、跨 79..81 / 80..83 等跨跨度读成功、锁定下写校准 EX 02。

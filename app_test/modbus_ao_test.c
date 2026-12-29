@@ -198,6 +198,7 @@ static void writetest_exec(void)
     uint8_t one[2];
     ch_config_t orig_cfg;
     uint8_t orig_ok;
+    uint8_t float_ok;
     uint16_t fi;
     uint16_t vi;
     static const uint8_t bad_regs[4] = {2U, 4U, 6U, 8U};
@@ -224,14 +225,17 @@ static void writetest_exec(void)
 
     /* 2. NaN / +Inf / -Inf 在四个浮点配置字段上全部被 EX 03 拒绝。 */
     for ( fi = 0U; fi < 4U; ++fi ) {
+        float_ok = 1U;
         for ( vi = 0U; vi < 3U; ++vi ) {
             memcpy(buf, baseline, sizeof(baseline));
             modbus_slave_put_u16(&buf[2U * bad_regs[fi]], bad_hi[vi]);
             modbus_slave_put_u16(&buf[2U * bad_regs[fi] + 2U], bad_lo[vi]);
-            wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, buf)
-                         == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
-                     "float03");
+            /* 按字段合并三种非法浮点值的断言，每个候选仍实际写入。 */
+            float_ok = (uint8_t)(float_ok
+                                 & (write_regs(0U, REG_MAP_CH_CFG_LEN, buf)
+                                    == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE));
         }
+        wt_check(float_ok, "float03");
     }
     wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, baseline), "float keep");
 
@@ -261,23 +265,12 @@ static void writetest_exec(void)
     memcpy(expected, baseline, sizeof(expected));
     modbus_slave_put_u16(&expected[2U], 2U);
     wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, expected), "rate r");
-    wt_check((modbus.config.cfg[0].type == (uint8_t)CH_TYPE_TC)
-                 && (modbus.config.cfg[0].tc_type == (uint8_t)CH_TC_TYPE_K)
-                 && (modbus.config.cfg[0].rate_code == 2U)
-                 && (modbus.config.cfg[0].offset == 0.5f)
-                 && (modbus.config.cfg[0].gain == 2.0f),
-             "cfg keep");
 
     modbus_slave_put_u16(one, 8U);
     wt_check(write_regs(0U, 1U, one) == MODBUS_SLAVE_EX_NONE, "type w");
     modbus_slave_put_u16(&expected[0U], 8U);
+    /* 整块回读验证目标寄存器与未修改字段，不重复检查内部镜像。 */
     wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, expected), "type r");
-    wt_check((modbus.config.cfg[0].type == (uint8_t)CH_TYPE_PT100)
-                 && (modbus.config.cfg[0].tc_type == CH_TC_TYPE_NONE)
-                 && (modbus.config.cfg[0].rate_code == 2U)
-                 && (modbus.config.cfg[0].offset == 0.5f)
-                 && (modbus.config.cfg[0].gain == 2.0f),
-             "type norm");
 
     /* 5. 恢复测试前的现场配置（无效时写回出厂默认）。 */
     if ( orig_ok != 0U ) {
@@ -313,6 +306,16 @@ static void dump_cal(uint8_t ch)
         app_test_fixed3_print(cal.b[slot]);
         (void)SEGGER_RTT_printf(0U, "\r\n");
     }
+}
+
+/** @brief 比较 CH0 前端 M 的线上字节与当前遥测镜像。 */
+static uint8_t frontend_value_matches(const uint8_t* bytes)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &modbus.telemetry.frontend[0], sizeof(bits));
+    return (modbus_slave_get_u16(&bytes[0]) == (uint16_t)(bits >> 16))
+           && (modbus_slave_get_u16(&bytes[2]) == (uint16_t)(bits & 0xFFFFU));
 }
 
 static void frontend_channel(uint8_t ch)
@@ -411,8 +414,8 @@ static uint8_t cal_restore_ok(const ch_cal_t* orig,
                               uint8_t orig_cal_ok_mask)
 {
     return cal_case_ok(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block,
-                        orig, orig_block, active_orig, next_orig, next_active_orig,
-                        orig_applied, orig_cal_ok_mask);
+                       orig, orig_block, active_orig, next_orig, next_active_orig,
+                       orig_applied, orig_cal_ok_mask);
 }
 
 static void caltest_exec(void)
@@ -442,7 +445,6 @@ static void caltest_exec(void)
     uint8_t pre_invalid_commit;
     uint8_t cross_ok;
     uint16_t word;
-    uint32_t frontend_bits;
     modbus_slave_exception_t first;
     modbus_slave_exception_t second;
     static const float test_b[CH_CAL_SLOT_COUNT] = {0.125f, 0.25f, 0.375f, 0.5f};
@@ -457,7 +459,7 @@ static void caltest_exec(void)
     ch_cal_identity(&next_orig);
     ch_cal_identity(&next_active_orig);
 #if BOARD_CHANNEL_COUNT >= 2U
-    next_orig       = modbus.config.cal[1];
+    next_orig        = modbus.config.cal[1];
     next_active_orig = modbus.active_cal[1];
 #endif
     reg_map_cal_encode(&next_orig, next_orig_block);
@@ -478,13 +480,10 @@ static void caltest_exec(void)
     }
 
     (void)SEGGER_RTT_WriteString(0U, "caltest start\r\n");
-    wt_check(read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE && word == 0U, "81=0");
-    wt_check(read_regs(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, bytes)
-                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "cal02r");
-    wt_check(read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes)
-                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "M02r");
+    wt_check(read_matches(REG_MAP_CAL_BASE, 4U, orig_block), "cr0");
+    wt_check((read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes) == MODBUS_SLAVE_EX_NONE)
+                 && frontend_value_matches(front_bytes),
+             "Mr0");
     wt_check(write_regs(REG_MAP_CAL_BASE, 4U, orig_block)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "cal02w");
@@ -492,44 +491,51 @@ static void caltest_exec(void)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "81/8202w lock");
 #if BOARD_CHANNEL_COUNT >= 2U
-    wt_check(read_regs(REG_MAP_CAL_BASE, 32U, bytes)
-                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "cal cross02r lock");
+    wt_check((read_regs(REG_MAP_CAL_BASE, 32U, bytes) == MODBUS_SLAVE_EX_NONE)
+                 && (memcmp(bytes, expected, sizeof(expected)) == 0),
+             "cal cross r lock");
     wt_check(write_regs(REG_MAP_CAL_BASE, 32U, expected)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "cal cross02w lock");
 #endif
+#if BOARD_CHANNEL_COUNT == BOARD_POSITION_COUNT
+    wt_check(read_regs(REG_MAP_DEV_BASE - 1U, 3U, bytes) == MODBUS_SLAVE_EX_NONE, "79r0");
+#endif
+    wt_check(read_input_regs(26U, 3U, bytes) == MODBUS_SLAVE_EX_NONE, "26M");
+#if BOARD_CHANNEL_COUNT >= 2U
+    wt_check(read_input_regs(27U, 4U, bytes) == MODBUS_SLAVE_EX_NONE, "27M");
+#endif
 
-    wt_check(write_unlock_word(modbus_ao_cal_unlock_word(0U)) == MODBUS_SLAVE_EX_NONE, "unlock 0");
+    first = write_unlock_word(modbus_ao_cal_unlock_word(0U));
     (void)read_unlock_state(&word);
-    wt_check(word == 0U, "step0");
-    wt_check(write_unlock_word(0x1234U) == MODBUS_SLAVE_EX_NONE, "wrong 00");
+    wt_check((first == MODBUS_SLAVE_EX_NONE) && (word == 0U), "step0");
+    first = write_unlock_word(0x1234U);
     (void)read_unlock_state(&word);
-    wt_check(word == 0U, "reset");
+    wt_check((first == MODBUS_SLAVE_EX_NONE) && (word == 0U), "wrong/reset");
     (void)write_unlock_word(modbus_ao_cal_unlock_word(1U));
     (void)read_unlock_state(&word);
     wt_check(word == 0U, "step1");
     unlock_sequence(&first, &second);
-    wt_check((first == MODBUS_SLAVE_EX_NONE) && (second == MODBUS_SLAVE_EX_NONE), "unlock 00");
-    wt_check((read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U), "81=1");
-    memcpy(&frontend_bits, &modbus.telemetry.frontend[0], sizeof(frontend_bits));
-    wt_check((read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes)
-              == MODBUS_SLAVE_EX_NONE)
-                 && (modbus_slave_get_u16(&front_bytes[0]) == (uint16_t)(frontend_bits >> 16))
-                 && (modbus_slave_get_u16(&front_bytes[2]) == (uint16_t)(frontend_bits & 0xFFFFU)),
-             "M read");
+    wt_check((first == MODBUS_SLAVE_EX_NONE) && (second == MODBUS_SLAVE_EX_NONE)
+                 && (read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U),
+             "unlock");
+    wt_check((read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes) == MODBUS_SLAVE_EX_NONE)
+                 && frontend_value_matches(front_bytes),
+             "Mr1");
+#if BOARD_CHANNEL_COUNT == BOARD_POSITION_COUNT
+    wt_check(read_regs(REG_MAP_DEV_BASE, 4U, bytes) == MODBUS_SLAVE_EX_NONE, "80r1");
+#endif
 
 #if BOARD_CHANNEL_COUNT >= 2U
-    wt_check(read_regs(REG_MAP_CAL_BASE, 32U, bytes) == MODBUS_SLAVE_EX_NONE, "cal cross r");
-    wt_check(memcmp(bytes, expected, sizeof(expected)) == 0, "cal cross data");
+    wt_check((read_regs(REG_MAP_CAL_BASE, 32U, bytes) == MODBUS_SLAVE_EX_NONE)
+                 && (memcmp(bytes, expected, sizeof(expected)) == 0),
+             "cal cross r");
 #else
     wt_check(read_regs(REG_MAP_CAL_BASE, 32U, bytes)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "cal sku02r");
 #endif
-    wt_check(read_regs(REG_MAP_UNLOCK_BASE, 2U, bytes)
-                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "81/8202r pre");
+    wt_check(read_regs(REG_MAP_UNLOCK_BASE, 2U, bytes) == MODBUS_SLAVE_EX_NONE, "81/82r pre");
 
     for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
         addr         = (uint16_t)(REG_MAP_CAL_BASE + REG_MAP_CAL_SLOT_LEN * slot);
@@ -538,11 +544,11 @@ static void caltest_exec(void)
         cand.b[slot] = test_b[slot];
         reg_map_cal_encode(&cand, cand_block);
         wt_check(cal_case_ok(addr, 4U, &cand_block[8U * slot], &cand, cand_block,
-                              &active_orig, &next_orig, &next_active_orig,
-                              orig_applied, orig_cal_ok_mask),
+                             &active_orig, &next_orig, &next_active_orig,
+                             orig_applied, orig_cal_ok_mask),
                  "slot");
         wt_check(cal_restore_ok(&orig, orig_block, &active_orig, &next_orig,
-                                 &next_active_orig, orig_applied, orig_cal_ok_mask),
+                                &next_active_orig, orig_applied, orig_cal_ok_mask),
                  "slot rt");
     }
 
@@ -551,19 +557,19 @@ static void caltest_exec(void)
     cand.k[0] = 1.0f;
     reg_map_cal_encode(&cand, cand_block);
     wt_check(cal_case_ok(REG_MAP_CAL_BASE, 2U, cand_block, &cand, cand_block,
-                          &active_orig, &next_orig, &next_active_orig,
-                          orig_applied, orig_cal_ok_mask),
+                         &active_orig, &next_orig, &next_active_orig,
+                         orig_applied, orig_cal_ok_mask),
              "k1");
     modbus_slave_put_u16(one, 0x4000U);
     memcpy(&cand_block[0], one, sizeof(one));
     reg_map_cal_decode(cand_block, &cand);
     wt_check((cand.k[0] == 2.0f)
                  && cal_case_ok(REG_MAP_CAL_BASE, 1U, one, &cand, cand_block,
-                                 &active_orig, &next_orig, &next_active_orig,
-                                 orig_applied, orig_cal_ok_mask),
+                                &active_orig, &next_orig, &next_active_orig,
+                                orig_applied, orig_cal_ok_mask),
              "fc06 k");
     wt_check(cal_restore_ok(&orig, orig_block, &active_orig, &next_orig,
-                             &next_active_orig, orig_applied, orig_cal_ok_mask),
+                            &next_active_orig, orig_applied, orig_cal_ok_mask),
              "fc06 rt");
 
     /* 四个可变布局用例共用写、读回、状态与恢复序列。 */
@@ -621,11 +627,11 @@ static void caltest_exec(void)
         }
         reg_map_cal_encode(&cand, cand_block);
         wt_check(cal_case_ok(addr, count, data, &cand, cand_block,
-                              &active_orig, &next_orig, &next_active_orig,
-                              orig_applied, orig_cal_ok_mask),
+                             &active_orig, &next_orig, &next_active_orig,
+                             orig_applied, orig_cal_ok_mask),
                  case_tag);
         wt_check(cal_restore_ok(&orig, orig_block, &active_orig, &next_orig,
-                                 &next_active_orig, orig_applied, orig_cal_ok_mask),
+                                &next_active_orig, orig_applied, orig_cal_ok_mask),
                  restore_tag);
     }
 
@@ -670,9 +676,7 @@ static void caltest_exec(void)
     wt_check(write_regs(REG_MAP_UNLOCK_BASE, 2U, orig_block)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
              "81/8202w unlock");
-    wt_check(read_regs(REG_MAP_UNLOCK_BASE, 2U, bytes)
-                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "81/8202r post");
+    wt_check(read_regs(REG_MAP_UNLOCK_BASE, 2U, bytes) == MODBUS_SLAVE_EX_NONE, "81/82r post");
     (void)write_unlock_word(0x1234U);
     wt_check((read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U), "u keep");
     wt_report("caltest");

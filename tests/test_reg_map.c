@@ -615,6 +615,56 @@ static void test_factory_spans(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* 保持寄存器读取范围                                                         */
+/*----------------------------------------------------------------------------*/
+
+static void test_holding_read_check(void)
+{
+#if BOARD_CHANNEL_COUNT == BOARD_POSITION_COUNT
+    /* 组合跨区用例针对默认满配 8 通道；少通道 SKU 触及未装配区须返回 EX02。 */
+    CHECK(reg_map_holding_read_check(0U, 82U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_holding_read_check(REG_MAP_CAL_BASE, 128U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_holding_read_check(0U, 125U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_holding_read_check(0U, 210U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_holding_read_check(209U, 1U) == MODBUS_SLAVE_EX_NONE);
+#else
+    CHECK(reg_map_holding_read_check(0U, 82U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(REG_MAP_CAL_BASE, 128U)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(0U, 125U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(0U, 210U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(209U, 1U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+#endif
+
+    CHECK(reg_map_holding_read_check(REG_MAP_DEV_BASE, 3U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_holding_read_check(0U, 0U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(209U, 2U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(0U, 211U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(1U, 65535U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(210U, 1U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_holding_read_check(REG_MAP_DEV_BASE, 2U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_holding_read_check(REG_MAP_UNLOCK_BASE, 2U) == MODBUS_SLAVE_EX_NONE);
+
+#if BOARD_CHANNEL_COUNT < BOARD_POSITION_COUNT
+    {
+        uint16_t cfg_end = (uint16_t)(BOARD_CHANNEL_COUNT * REG_MAP_CH_CFG_LEN);
+        uint16_t cal_end = (uint16_t)(REG_MAP_CAL_BASE
+                                      + (BOARD_CHANNEL_COUNT * REG_MAP_CH_CAL_LEN));
+
+        CHECK(reg_map_holding_read_check(0U, cfg_end) == MODBUS_SLAVE_EX_NONE);
+        CHECK(reg_map_holding_read_check(cfg_end, 1U)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+        CHECK(reg_map_holding_read_check((uint16_t)(cfg_end - 1U), 2U)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+        CHECK(reg_map_holding_read_check(cal_end, 1U)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+        CHECK(reg_map_holding_read_check((uint16_t)(cal_end - 1U), 2U)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    }
+#endif
+}
+
+/*----------------------------------------------------------------------------*/
 /* 工厂校准与前端寄存器编解码                                                  */
 /*----------------------------------------------------------------------------*/
 
@@ -682,6 +732,54 @@ static void test_frontend_layout(void)
     reg_map_frontend_encode(frontend, REG_MAP_FRONTEND_BASE, 2U, buf);
     CHECK(modbus_slave_get_u16(&buf[0]) == 0x7FC0U);
     CHECK(modbus_slave_get_u16(&buf[2]) == 0x0000U);
+}
+
+/*----------------------------------------------------------------------------*/
+/* 输入寄存器读取范围                                                         */
+/*----------------------------------------------------------------------------*/
+
+static void test_input_read_check(void)
+{
+#if BOARD_CHANNEL_COUNT == BOARD_POSITION_COUNT
+    /* 组合跨区用例针对默认满配 8 通道；少通道 SKU 触及未装配区须返回 EX02。 */
+    CHECK(reg_map_input_read_check(0U, 43U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_input_read_check(26U, 2U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_input_read_check(27U, 4U) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_input_read_check(42U, 1U) == MODBUS_SLAVE_EX_NONE);
+#else
+    CHECK(reg_map_input_read_check(0U, 43U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_input_read_check(26U, 2U) == MODBUS_SLAVE_EX_NONE);
+#if BOARD_CHANNEL_COUNT >= 2U
+    CHECK(reg_map_input_read_check(27U, 4U) == MODBUS_SLAVE_EX_NONE);
+#else
+    CHECK(reg_map_input_read_check(27U, 4U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+#endif
+    CHECK(reg_map_input_read_check(42U, 1U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+#endif
+
+    CHECK(reg_map_input_read_check(0U, 0U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_input_read_check(43U, 1U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_input_read_check(0U, 44U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_input_read_check(1U, 65535U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_input_read_check(26U, 3U) == MODBUS_SLAVE_EX_NONE);
+
+#if BOARD_CHANNEL_COUNT < BOARD_POSITION_COUNT
+    {
+        uint16_t ch_end       = (uint16_t)(BOARD_CHANNEL_COUNT * REG_MAP_CH_IN_STRIDE);
+        uint16_t frontend_end = (uint16_t)(REG_MAP_FRONTEND_BASE
+                                           + (BOARD_CHANNEL_COUNT * REG_MAP_FRONTEND_CH_LEN));
+
+        CHECK(reg_map_input_read_check(0U, ch_end) == MODBUS_SLAVE_EX_NONE);
+        CHECK(reg_map_input_read_check(ch_end, 1U) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+        CHECK(reg_map_input_read_check((uint16_t)(ch_end - 1U), 2U)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+        CHECK(reg_map_input_read_check(REG_MAP_FRONTEND_BASE, 2U) == MODBUS_SLAVE_EX_NONE);
+        CHECK(reg_map_input_read_check(frontend_end, 1U)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+        CHECK(reg_map_input_read_check((uint16_t)(frontend_end - 1U), 2U)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    }
+#endif
 }
 
 /*----------------------------------------------------------------------------*/
@@ -860,6 +958,8 @@ int main(void)
     test_span_exhaustive();
     test_span_identity();
     test_factory_spans();
+    test_holding_read_check();
+    test_input_read_check();
     test_cal_codec();
     test_frontend_layout();
     test_input_layout();

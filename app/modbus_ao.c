@@ -527,29 +527,32 @@ static modbus_slave_exception_t input(void* ctx,
                                       uint8_t* buffer,
                                       modbus_slave_register_mode_t mode)
 {
-    modbus_ao_t* me        = (modbus_ao_t*)ctx;
-    const reg_span_t* span = NULL;
+    modbus_ao_t* me = (modbus_ao_t*)ctx;
     modbus_slave_exception_t ex;
+    uint16_t n;
 
-    if ( (me->cal_unlocked == 0U)
-         && reg_map_cal_touches(REG_SPACE_INPUT, start, count) ) {
-        return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
-    }
-    ex = reg_map_check(REG_SPACE_INPUT, start, count, &span);
-    if ( ex != MODBUS_SLAVE_EX_NONE ) {
-        return ex;
-    }
     if ( mode != MODBUS_SLAVE_REG_READ ) {
         return MODBUS_SLAVE_EX_ILLEGAL_FUNCTION;
     }
+    ex = reg_map_input_read_check(start, count);
+    if ( ex != MODBUS_SLAVE_EX_NONE ) {
+        return ex;
+    }
 
-    if ( span->kind == REG_SPAN_FRONTEND ) {
-        reg_map_frontend_encode(me->telemetry.frontend, start, count, buffer);
-    } else {
-        /* 输入空间的合法跨度只有原紧凑区与单通道前端块。 */
+    if ( start < REG_MAP_INPUT_LEN ) {
+        n = count;
+        if ( n > (uint16_t)(REG_MAP_INPUT_LEN - start) ) {
+            n = (uint16_t)(REG_MAP_INPUT_LEN - start);
+        }
         reg_map_input_encode(me->telemetry.value, me->telemetry.status,
                              me->telemetry.cjc_temp, fault_word(me),
-                             start, count, buffer);
+                             start, n, buffer);
+        if ( n < count ) {
+            reg_map_frontend_encode(me->telemetry.frontend, (uint16_t)(start + n),
+                                    (uint16_t)(count - n), &buffer[2U * n]);
+        }
+    } else {
+        reg_map_frontend_encode(me->telemetry.frontend, start, count, buffer);
     }
     return MODBUS_SLAVE_EX_NONE;
 }
@@ -690,70 +693,67 @@ static modbus_slave_exception_t holding(void* ctx,
     const reg_span_t* span = NULL;
     modbus_slave_exception_t ex;
 
-    /* 81 是独立单寄存器跨度；81/82 跨 span 的多寄存器请求一律 EX02。 */
-    if ( (me->cal_unlocked == 0U)
-         && reg_map_cal_touches(REG_SPACE_HOLDING, start, count) ) {
-        return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
+    /* 锁定只保护写入；保持寄存器读取可跨配置、设备、解锁与校准区。 */
+    if ( mode == MODBUS_SLAVE_REG_WRITE ) {
+        if ( (me->cal_unlocked == 0U)
+             && reg_map_cal_touches(REG_SPACE_HOLDING, start, count) ) {
+            return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
+        }
+        ex = reg_map_check(REG_SPACE_HOLDING, start, count, &span);
+        if ( ex != MODBUS_SLAVE_EX_NONE ) {
+            return ex;
+        }
+        return holding_write(me, start, span, count, buffer);
     }
 
-    ex = reg_map_check(REG_SPACE_HOLDING, start, count, &span);
+    ex = reg_map_holding_read_check(start, count);
     if ( ex != MODBUS_SLAVE_EX_NONE ) {
         return ex;
     }
 
-    if ( mode == MODBUS_SLAVE_REG_WRITE ) {
-        return holding_write(me, start, span, count, buffer);
-    }
+    {
+        uint16_t pos = 0U;
 
-    if ( span->kind == REG_SPAN_CH_CFG ) {
-        uint16_t pos;
-        uint16_t rel;
-        uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
-
-        pos = 0U;
-        rel = start;
         while ( pos < count ) {
-            uint8_t ch  = (uint8_t)(rel / REG_MAP_CH_CFG_LEN);
-            uint16_t in = (uint16_t)(rel % REG_MAP_CH_CFG_LEN);
-            uint16_t n  = (uint16_t)(count - pos);
+            uint16_t addr = (uint16_t)(start + pos);
+            uint16_t left = (uint16_t)(count - pos);
+            uint16_t n;
+            const uint8_t* src;
+            uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
 
-            if ( n > (uint16_t)(REG_MAP_CH_CFG_LEN - in) ) {
+            if ( addr < REG_MAP_DEV_BASE ) {
+                uint8_t ch  = (uint8_t)(addr / REG_MAP_CH_CFG_LEN);
+                uint16_t in = (uint16_t)(addr % REG_MAP_CH_CFG_LEN);
+
                 n = (uint16_t)(REG_MAP_CH_CFG_LEN - in);
-            }
-            reg_map_ch_encode(&me->config.cfg[ch], block);
-            memcpy(&buffer[2U * pos], &block[2U * in], 2U * n);
-            pos = (uint16_t)(pos + n);
-            rel = (uint16_t)(rel + n);
-        }
-    } else if ( span->kind == REG_SPAN_CH_CAL ) {
-        uint16_t rel;
-        uint16_t pos;
-        uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
+                if ( n > left ) {
+                    n = left;
+                }
+                reg_map_ch_encode(&me->config.cfg[ch], block);
+                src = &block[2U * in];
+            } else if ( addr == REG_MAP_DEV_BASE ) {
+                reg_map_dev_encode(me->config.addr, block);
+                n   = 1U;
+                src = block;
+            } else if ( addr == REG_MAP_UNLOCK_BASE ) {
+                reg_map_dev_encode(me->cal_unlocked, block);
+                n   = 1U;
+                src = block;
+            } else {
+                uint16_t rel = (uint16_t)(addr - REG_MAP_CAL_BASE);
+                uint8_t ch   = (uint8_t)(rel / REG_MAP_CH_CAL_LEN);
+                uint16_t in  = (uint16_t)(rel % REG_MAP_CH_CAL_LEN);
 
-        rel = (uint16_t)(start - REG_MAP_CAL_BASE);
-        pos = 0U;
-        while ( pos < count ) {
-            uint8_t ch  = (uint8_t)(rel / REG_MAP_CH_CAL_LEN);
-            uint16_t in = (uint16_t)(rel % REG_MAP_CH_CAL_LEN);
-            uint16_t n  = (uint16_t)(count - pos);
-
-            if ( n > (uint16_t)(REG_MAP_CH_CAL_LEN - in) ) {
                 n = (uint16_t)(REG_MAP_CH_CAL_LEN - in);
+                if ( n > left ) {
+                    n = left;
+                }
+                reg_map_cal_encode(&me->config.cal[ch], block);
+                src = &block[2U * in];
             }
-            reg_map_cal_encode(&me->config.cal[ch], block);
-            memcpy(&buffer[2U * pos], &block[2U * in], 2U * n);
+            memcpy(&buffer[2U * pos], src, 2U * n);
             pos = (uint16_t)(pos + n);
-            rel = (uint16_t)(rel + n);
         }
-    } else {
-        uint8_t block[2];
-
-        if ( span->kind == REG_SPAN_UNLOCK ) {
-            reg_map_dev_encode(me->cal_unlocked, block);
-        } else {
-            reg_map_dev_encode(me->config.addr, block);
-        }
-        memcpy(buffer, block, 2U);
     }
     return MODBUS_SLAVE_EX_NONE;
 }

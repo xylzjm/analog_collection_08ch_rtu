@@ -108,7 +108,7 @@ typedef struct {
 } reg_span_t;
 
 /**
- * @brief 统一回调入口：异常码加命中的跨度。
+ * @brief 校验单跨度访问：异常码加命中的跨度。
  *
  * @param space 被访问的数据空间。
  * @param start 首地址（0 基）。
@@ -118,11 +118,38 @@ typedef struct {
  *         MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS（02）；空间完全没有跨度
  *         时返回 MODBUS_SLAVE_EX_ILLEGAL_FUNCTION（01）（本产品：线圈与
  *         离散输入）。
+ * @note 写事务使用本检查；保持寄存器与输入寄存器读取分别使用
+ *       reg_map_holding_read_check() 与 reg_map_input_read_check()。
  */
 modbus_slave_exception_t reg_map_check(reg_space_t space,
                                        uint16_t start,
                                        uint16_t count,
                                        const reg_span_t** out);
+
+/**
+ * @brief 校验保持寄存器读取范围，允许跨配置、设备、解锁与校准区的跨度边界。
+ *
+ * @param start 首地址（0 基）。
+ * @param count 寄存器数量；0 为非法。
+ * @return 合法返回 MODBUS_SLAVE_EX_NONE；空范围、越过 209 或触及未装配区域
+ *         返回 MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS。
+ * @note 调用方提供至少 count * 2 字节的可写缓冲区；
+ *       未解锁也可读取校准维护镜像。
+ */
+modbus_slave_exception_t reg_map_holding_read_check(uint16_t start,
+                                                    uint16_t count);
+
+/**
+ * @brief 校验输入寄存器读取范围，允许原输入区与前端块间及前端通道间连续读取。
+ *
+ * @param start 首地址（0 基）。
+ * @param count 寄存器数量；0 为非法。
+ * @return 合法返回 MODBUS_SLAVE_EX_NONE；空范围、越过 42 或触及未装配通道/前端区间
+ *         返回 MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS。
+ * @note 调用方提供至少 count * 2 字节的可写缓冲区；未解锁也可读取前端 M。
+ */
+modbus_slave_exception_t reg_map_input_read_check(uint16_t start,
+                                                  uint16_t count);
 
 /** @brief 通道校准块基址 = 82 + 16*ch（ch 为 0 基）。 */
 #define REG_MAP_CH_CAL_BASE(ch) \
@@ -133,12 +160,13 @@ modbus_slave_exception_t reg_map_check(reg_space_t space,
     ((uint16_t)(REG_MAP_FRONTEND_BASE + REG_MAP_FRONTEND_CH_LEN * (uint16_t)(ch)))
 
 /**
- * @brief 判断访问范围是否触及锁定保护的校准或前端区。
+ * @brief 判断访问范围是否触及校准维护区。
  *
  * @param space 保持寄存器或输入寄存器空间。
  * @param start 首地址（0 基）。
  * @param count 寄存器数量；0 不触及，由 reg_map_check() 拒绝。
- * @return 锁定态需保护的 82..209 或 27..42 被触及时返回 true，否则 false。
+ * @return 触及保持寄存器 82..209 或输入寄存器 27..42 时返回 true，否则 false。
+ * @note 锁定只限制校准区写入，输入寄存器读取不使用此查询。
  */
 bool reg_map_cal_touches(reg_space_t space,
                          uint16_t start,
@@ -229,11 +257,12 @@ void reg_map_input_encode(const float* value,
                           uint8_t* buf);
 
 /**
- * @brief 按绝对地址编码一个通道的未校准前端物理量扩展块。
+ * @brief 按绝对地址编码一个或多个通道的未校准前端物理量扩展块。
  *
  * @param frontend 每通道 M（BOARD_CHANNEL_COUNT 项）。
- * @param start 首地址（27..42），请求须位于 reg_map_check() 命中的单通道块内。
- * @param count 寄存器数量，1..2。
+ * @param start 首地址（27..42）；请求须已通过 reg_map_input_read_check()，
+ *        可跨已装配通道。
+ * @param count 寄存器数量，至少 1，可覆盖多个相邻前端块。
  * @param buf 接收 count * 2 字节，float32 高字在前。
  */
 void reg_map_frontend_encode(const float* frontend,
