@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "float_util.h"
 #include "reg_map.h"
 
 static int checks;
@@ -122,7 +123,7 @@ static void test_codec_words(void)
     cfg.type = (uint8_t)CH_TYPE_0_10V;
     reg_map_ch_encode(&cfg, buf);
     CHECK(modbus_slave_get_u16(&buf[0]) == 10U);
-    cfg.type = 4U; /* 没有这种输入类型 */
+    cfg.type = (uint8_t)CH_TYPE_MAX; /* 没有这种输入类型 */
     reg_map_ch_encode(&cfg, buf);
     CHECK(modbus_slave_get_u16(&buf[0]) == 11U);
 
@@ -290,10 +291,8 @@ static int model_check(reg_space_t space,
                        uint16_t start,
                        uint16_t count)
 {
-    static const uint16_t holding_base[9] = {0U, 16U, 32U, 48U, 64U, 80U, 96U, 112U, 128U};
-    static const uint16_t holding_len[9]  = {10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 1U};
     uint32_t end;
-    int i;
+    uint8_t ch;
 
     if ( (space == REG_SPACE_COIL) || (space == REG_SPACE_DISCRETE) ) {
         return MODEL_EX_01;
@@ -304,27 +303,40 @@ static int model_check(reg_space_t space,
 
     end = (uint32_t)start + (uint32_t)count;
     if ( space == REG_SPACE_INPUT ) {
-        uint32_t ch_end = (uint32_t)BOARD_CHANNEL_COUNT
-                          * (uint32_t)REG_MAP_CH_IN_STRIDE;
+        uint32_t ch_end = (uint32_t)BOARD_CHANNEL_COUNT * 3U;
 
-        if ( (uint32_t)start < (uint32_t)REG_MAP_INPUT_LEN
-             && end <= (uint32_t)REG_MAP_INPUT_LEN ) {
-            if ( ch_end >= (uint32_t)REG_MAP_SYS_BASE ) {
+        if ( ((uint32_t)start < 27U) && (end <= 27U) ) {
+            if ( !((ch_end < 24U) && ((uint32_t)start < 24U) && (end > ch_end)) ) {
                 return MODEL_EX_NONE;
             }
-            if ( !(((uint32_t)start < (uint32_t)REG_MAP_SYS_BASE)
-                   && (end > ch_end)) ) {
+        }
+        for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
+            uint32_t base = 27U + (2U * ch);
+
+            if ( (base <= (uint32_t)start) && (end <= (base + 2U)) ) {
                 return MODEL_EX_NONE;
             }
         }
         return MODEL_EX_02;
     }
-    for ( i = 0; i < 9; ++i ) {
-        uint32_t b = (uint32_t)holding_base[i];
-        uint32_t n = (uint32_t)holding_len[i];
 
-        if ( (b <= (uint32_t)start) && (end <= (b + n)) ) {
+    if ( space == REG_SPACE_HOLDING ) {
+        if ( (start == 128U) && (count == 1U) ) {
             return MODEL_EX_NONE;
+        }
+        if ( (start == 129U) && (count == 1U) ) {
+            return MODEL_EX_NONE;
+        }
+        for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
+            uint32_t cfg_base = 16U * ch;
+            uint32_t cal_base = 130U + (16U * ch);
+
+            if ( (cfg_base <= (uint32_t)start) && (end <= (cfg_base + 10U)) ) {
+                return MODEL_EX_NONE;
+            }
+            if ( (cal_base <= (uint32_t)start) && (end <= (cal_base + 16U)) ) {
+                return MODEL_EX_NONE;
+            }
         }
     }
     return MODEL_EX_02;
@@ -348,7 +360,7 @@ static void test_span_exhaustive(void)
     uint32_t count;
 
     for ( space = 0; space < 4; ++space ) {
-        for ( start = 0U; start < 160U; ++start ) {
+        for ( start = 0U; start < 270U; ++start ) {
             for ( count = 1U; count <= 20U; ++count ) {
                 const reg_span_t* span = NULL;
                 modbus_slave_exception_t ex;
@@ -394,7 +406,7 @@ static void test_span_exhaustive(void)
     /* 输入区紧凑连续：整段读取成功，跨通道/通道到系统区均成功，越界拒绝。 */
     CHECK(reg_map_check(REG_SPACE_INPUT, 0U, REG_MAP_INPUT_LEN, NULL)
           == MODBUS_SLAVE_EX_NONE);
-    CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_INPUT_LEN, 1U, NULL)
+    CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_FRONTEND_END, 1U, NULL)
           == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
     CHECK(reg_map_check(REG_SPACE_INPUT, REG_MAP_INPUT_LEN - 1U, 2U, NULL)
           == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
@@ -433,6 +445,175 @@ static void test_span_identity(void)
           == MODBUS_SLAVE_EX_NONE);
     CHECK((span != NULL) && (span->kind == REG_SPAN_INPUT));
     CHECK((span != NULL) && (span->channel == 0xFFU));
+}
+
+/*----------------------------------------------------------------------------*/
+/* 工厂区跨度与锁定范围                                                        */
+/*----------------------------------------------------------------------------*/
+
+static void test_factory_spans(void)
+{
+    const reg_span_t* span = NULL;
+    uint16_t base;
+    uint8_t ch;
+
+    CHECK(REG_MAP_HOLDING_LEN == 258U);
+    CHECK(REG_MAP_CAL_BASE == 130U);
+    CHECK(REG_MAP_CH_CAL_LEN == 16U);
+    CHECK(REG_MAP_FRONTEND_BASE == 27U);
+    CHECK(REG_MAP_FRONTEND_END == 43U);
+    CHECK(reg_map_check(REG_SPACE_HOLDING, REG_MAP_UNLOCK_BASE, 1U, &span)
+          == MODBUS_SLAVE_EX_NONE);
+    CHECK((span != NULL) && (span->kind == REG_SPAN_UNLOCK));
+    CHECK((span != NULL) && (span->channel == 0xFFU));
+    CHECK(reg_map_check(REG_SPACE_HOLDING, 128U, 2U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_HOLDING, 129U, 2U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+
+    for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
+        base = (uint16_t)(130U + (16U * ch));
+        CHECK(reg_map_check(REG_SPACE_HOLDING, base, 16U, &span)
+              == MODBUS_SLAVE_EX_NONE);
+        CHECK((span != NULL) && (span->kind == REG_SPAN_CH_CAL));
+        CHECK((span != NULL) && (span->channel == ch));
+        CHECK(reg_map_check(REG_SPACE_HOLDING, (uint16_t)(base + 15U), 1U, NULL)
+              == MODBUS_SLAVE_EX_NONE);
+        CHECK(reg_map_check(REG_SPACE_HOLDING, (uint16_t)(base + 14U), 4U, NULL)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+
+        base = (uint16_t)(27U + (2U * ch));
+        CHECK(reg_map_check(REG_SPACE_INPUT, base, 2U, &span)
+              == MODBUS_SLAVE_EX_NONE);
+        CHECK((span != NULL) && (span->kind == REG_SPAN_FRONTEND));
+        CHECK((span != NULL) && (span->channel == ch));
+        CHECK(reg_map_check(REG_SPACE_INPUT, (uint16_t)(base + 1U), 2U, NULL)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    }
+
+    for ( ch = (uint8_t)BOARD_CHANNEL_COUNT; ch < BOARD_POSITION_COUNT; ++ch ) {
+        base = (uint16_t)(130U + (16U * ch));
+        CHECK(reg_map_check(REG_SPACE_HOLDING, base, 1U, NULL)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+        base = (uint16_t)(27U + (2U * ch));
+        CHECK(reg_map_check(REG_SPACE_INPUT, base, 1U, NULL)
+              == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    }
+
+    CHECK(reg_map_check(REG_SPACE_HOLDING, 257U, 1U, NULL) == MODBUS_SLAVE_EX_NONE);
+    CHECK(reg_map_check(REG_SPACE_HOLDING, 258U, 1U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_HOLDING, 262U, 1U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_HOLDING, 65535U, 1U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_INPUT, 26U, 2U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_INPUT, 27U, 16U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+    CHECK(reg_map_check(REG_SPACE_INPUT, 43U, 1U, NULL)
+          == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS);
+
+    CHECK(!reg_map_cal_touches(REG_SPACE_HOLDING, 129U, 1U));
+    CHECK(reg_map_cal_touches(REG_SPACE_HOLDING, 129U, 2U));
+    CHECK(reg_map_cal_touches(REG_SPACE_HOLDING, 130U, 1U));
+    CHECK(reg_map_cal_touches(REG_SPACE_HOLDING, 257U, 1U));
+    CHECK(!reg_map_cal_touches(REG_SPACE_HOLDING, 258U, 1U));
+    CHECK(!reg_map_cal_touches(REG_SPACE_INPUT, 0U, 27U));
+    CHECK(reg_map_cal_touches(REG_SPACE_INPUT, 0U, 28U));
+    CHECK(reg_map_cal_touches(REG_SPACE_INPUT, 27U, 1U));
+    CHECK(reg_map_cal_touches(REG_SPACE_INPUT, 42U, 1U));
+    CHECK(!reg_map_cal_touches(REG_SPACE_INPUT, 43U, 1U));
+    CHECK(!reg_map_cal_touches(REG_SPACE_INPUT, 27U, 0U));
+    CHECK(!reg_map_cal_touches(REG_SPACE_COIL, 27U, 1U));
+
+    CHECK(reg_map_cal_write_valid(130U, 4U));
+    CHECK(reg_map_cal_write_valid(134U, 4U));
+    CHECK(reg_map_cal_write_valid(142U, 4U));
+    CHECK(reg_map_cal_write_valid(146U, 4U));
+    CHECK(reg_map_cal_write_valid(254U, 4U));
+    CHECK(!reg_map_cal_write_valid(130U, 1U));
+    CHECK(!reg_map_cal_write_valid(130U, 2U));
+    CHECK(!reg_map_cal_write_valid(130U, 3U));
+    CHECK(!reg_map_cal_write_valid(130U, 5U));
+    CHECK(!reg_map_cal_write_valid(131U, 4U));
+    CHECK(!reg_map_cal_write_valid(132U, 4U));
+    CHECK(!reg_map_cal_write_valid(133U, 4U));
+    CHECK(!reg_map_cal_write_valid(144U, 4U));
+    CHECK(!reg_map_cal_write_valid(129U, 4U));
+    CHECK(!reg_map_cal_write_valid(258U, 4U));
+    CHECK(!reg_map_cal_write_valid(262U, 4U));
+    CHECK(!reg_map_cal_write_valid(65535U, 4U));
+}
+
+/*----------------------------------------------------------------------------*/
+/* 工厂校准与前端寄存器编解码                                                  */
+/*----------------------------------------------------------------------------*/
+
+static void test_cal_codec(void)
+{
+    static const float k[CH_CAL_SLOT_COUNT] = {0.5f, 0.75f, 1.25f, 2.0f};
+    static const float b[CH_CAL_SLOT_COUNT] = {1.0f, -2.0f, 3.0f, -4.0f};
+    ch_cal_t cal;
+    ch_cal_t decoded;
+    uint8_t buf[REG_MAP_CH_CAL_LEN * 2U];
+    uint8_t slot;
+
+    for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
+        cal.k[slot] = k[slot];
+        cal.b[slot] = b[slot];
+    }
+    reg_map_cal_encode(&cal, buf);
+    for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
+        uint32_t k_bits = float_to_bits(k[slot]);
+        uint32_t b_bits = float_to_bits(b[slot]);
+        uint16_t off    = (uint16_t)(4U * slot);
+
+        CHECK(modbus_slave_get_u16(&buf[2U * off]) == (uint16_t)(k_bits >> 16));
+        CHECK(modbus_slave_get_u16(&buf[2U * off + 2U])
+              == (uint16_t)(k_bits & 0xFFFFU));
+        CHECK(modbus_slave_get_u16(&buf[2U * off + 4U]) == (uint16_t)(b_bits >> 16));
+        CHECK(modbus_slave_get_u16(&buf[2U * off + 6U])
+              == (uint16_t)(b_bits & 0xFFFFU));
+    }
+    reg_map_cal_decode(buf, &decoded);
+    CHECK(memcmp(&cal, &decoded, sizeof(cal)) == 0);
+
+    /* 映射层逐位透传 NaN/Inf；语义限幅由 ch_cal_validate() 在边界执行。 */
+    cal.k[0] = bits_to_float(0x7FC00000U);
+    cal.b[0] = bits_to_float(0x7F800000U);
+    cal.k[1] = bits_to_float(0xFF800000U);
+    reg_map_cal_encode(&cal, buf);
+    reg_map_cal_decode(buf, &decoded);
+    CHECK(float_to_bits(decoded.k[0]) == 0x7FC00000U);
+    CHECK(float_to_bits(decoded.b[0]) == 0x7F800000U);
+    CHECK(float_to_bits(decoded.k[1]) == 0xFF800000U);
+}
+
+static void test_frontend_layout(void)
+{
+    float frontend[BOARD_CHANNEL_COUNT];
+    uint8_t buf[REG_MAP_FRONTEND_CH_LEN * 2U];
+    uint16_t base;
+    uint32_t bits;
+    uint8_t ch;
+
+    for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
+        frontend[ch] = ((float)ch * 3.0f) + 0.25f;
+        base         = (uint16_t)(27U + (2U * ch));
+        bits         = float_to_bits(frontend[ch]);
+        reg_map_frontend_encode(frontend, base, 2U, buf);
+        CHECK(modbus_slave_get_u16(&buf[0]) == (uint16_t)(bits >> 16));
+        CHECK(modbus_slave_get_u16(&buf[2]) == (uint16_t)(bits & 0xFFFFU));
+        reg_map_frontend_encode(frontend, base, 1U, buf);
+        CHECK(modbus_slave_get_u16(&buf[0]) == (uint16_t)(bits >> 16));
+        reg_map_frontend_encode(frontend, (uint16_t)(base + 1U), 1U, buf);
+        CHECK(modbus_slave_get_u16(&buf[0]) == (uint16_t)(bits & 0xFFFFU));
+    }
+    frontend[0] = ch_measure_nan();
+    reg_map_frontend_encode(frontend, REG_MAP_FRONTEND_BASE, 2U, buf);
+    CHECK(modbus_slave_get_u16(&buf[0]) == 0x7FC0U);
+    CHECK(modbus_slave_get_u16(&buf[2]) == 0x0000U);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -610,6 +791,9 @@ int main(void)
     test_subblock_merge();
     test_span_exhaustive();
     test_span_identity();
+    test_factory_spans();
+    test_cal_codec();
+    test_frontend_layout();
     test_input_layout();
     test_invalid_measure_nan();
     test_fault_word();

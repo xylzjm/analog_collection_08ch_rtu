@@ -9,14 +9,15 @@
 | `docs/ao/cold_junction_ao.md` | `AoColdJunction` 冷端温度 AO（TMP75，`app/cold_junction_ao.h/.c`） |
 | `docs/ao/modbus_ao.md` | `AoModbus` Modbus 从站 AO（镜像+写事务+持久化+故障位域，`app/modbus_ao.h/.c`） |
 | `docs/component/reg_map.md` | `reg_map` 纯寄存器映射（寻址/编解码，无状态，`app/reg_map.h/.c`） |
+| `docs/component/channel_cal.md` | `channel_cal` 工厂校准纯逻辑（恒等/限幅，`app/channel_cal.h/.c`） |
 
 ## 1. 基线与关键设计决策
 
 | 项目 | 内容 |
 | --- | --- |
-| 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、正常测量期 3 s 检查、确认断线后锁存检测态并 1 s 重检、先检后测；Modbus 按通道配置（类型/速率/线性上下限/校准）与设备参数（从站地址基址与拨码地址合成）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置写经变化检查后同步固化 |
-| 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM）；生产目标（`prod`/`prod_rev2`）使用 armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
-| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test` 及 `prod_rev2`/`board_test_rev2`/`app_test_rev2`，`BOARD_HW_REV` 选择旧/新板引脚映射）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 4 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
+| 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、正常测量期 3 s 检查、确认断线后锁存检测态并 1 s 重检、先检后测；Modbus 按通道配置、设备地址与默认锁定的出厂两点校准（4 槽 k/b，复位生效）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置/校准写经变化检查后同步固化 |
+| 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM）；生产目标 `prod` 使用 armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
+| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test`，板级引脚固定使用新板映射）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 5 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
 
 ### 架构形状的理由（why）
 
@@ -27,18 +28,20 @@
 2. **回调网必须消失**：旧设计里被动组件经函数指针回调 AO（apply 结果 `on_applied`、
    提交通知 `cfg_notifier`）——被动模块持有指向 AO 的边，所有权倒挂、事件契约被
    旁路、测试要造假回调。现在 apply 结果就是 `CFG_APPLIED_SIG` 事件（AoChannel
-   发布，AoModbus 订阅记账 `config.applied[]`），提交成功由 `publish_cfg()` 直接发布
-   `CONFIG_SET_SIG`：AO 之间只经事件通信，被动代码不再回调活动对象。
+   发布，AoModbus 订阅记账 `config.applied_mask`），提交成功由 `publish_cfg()` 直接发布
+   `CONFIG_SET_SIG`：AO 之间只经事件通信，被动代码不再回调活动对象。校准系数的 RAM 副本也
+   只经 `CONFIG_SET_SIG` 进入 AoChannel；AoModbus 的 `active_cal[]` 在启动时与 `config.cal[]` 一起初始化，
+   运行期校准写只更新 `config.cal[]` 维护镜像，所有 CONFIG_SET 均携带 active_cal，复位后才换为新值。
    `cfg_applied_evt_t` 携带 `applied` 标志：apply 成功发布 `{applied=1}`，运行期断线
-   检测写失败降级 Unconfigured 发布 `{applied=0}` 清记账（否则 `applied[ch]` 仍为 1，
+   检测写失败降级 Unconfigured 发布 `{applied=0}` 清 applied_mask 对应位（否则该位仍为 1，
    同值重写无法触发重试）；configure 失败不发布（提交时已清 `applied`，维持 0 即
    可证无需失败回调）。
 3. **镜像即变化检查快照**："同值免写"需要最近一次成功固化的值作比较基准，而类型化
-   镜像 `config.cfg[]` 本来就在固化成功后才更新——再存一份 snapshot 是第二个可漂移的源。
-   变化检查就是 `memcmp(新值, me->config.cfg[ch])`（`config.cfg_ok[ch]` 标记有效性）；写事务纪律
+   镜像 `config.cfg[]/cal[]` 本来就在固化成功后才更新——再存一份 snapshot 是第二个可漂移的源。
+   变化检查就是 `memcmp(新值, me->config.cfg[ch])`（`config.cfg_ok_mask` 对应位标记有效性）；写事务纪律
    "先固化、后动镜像"同时保住"镜像=已固化配置"与比较基准的正确性。
 4. **故障位 b2/b3 是推导量**：b1（写失败）是瞬时事件的锁存，必须显式存；b2（加载
-   失败）与 b3（存储初始化失败）从加载终局状态每帧现算（`modbus_ao.md` §5），
+   失败，含校准缺键/不可读/损坏）与 b3（存储初始化失败）从加载终局状态每帧现算（`modbus_ao.md` §5），
    零维护且不可能"位与状态不一致"。推导有两道守卫：b2 仅在 `store.db_ok` 时存在（存储
    没打开只报 b3，不把"未加载"误报成"加载失败"）；b2 扫描只看已装配通道（SKU
    掩码，未装配位置不报故障）。
@@ -48,7 +51,7 @@
    b1/b2 记账），拆成 `param` 组件时接口只是把 AO 字段搬出搬进（旧回调网正源于此）；
    折叠后持久化是 `modbus_ao.c` 的私有 static，直接使用 FlashDB（`fdb_kvdb`；
    四个 `fdb_*` 入口构成本 TU 的 FlashDB 边界面，写语义由板上 `app_test` 的
-   `modbus_ao_test`（`writetest`）覆盖）。
+   `modbus_ao_test`（`writetest`/`caltest`）覆盖）。
 6. **速率 tick 表算出来，8 位置表只有一个宏**：13 档速率只有两个用途——驱动配置
    （mHz）与采样节拍（tick 数）。`APP_RATE_LIST` 一个 X 宏生成枚举与 mHz 表，tick
    数由 `ceil(1e6/mHz)` 现算（每次 Measuring entry 一次整数除法），不存在第二份
@@ -60,7 +63,8 @@
 寄存器映射/异常码/故障位域/通道状态码见 `modbus_ao.md` §4–§5 与 `channel_ao.md` §3；
 写入=同步固化+写后读回（EX 00 ⟺ 已固化，`modbus_ao.md` §6）；先检后测与改配隔离
 （`channel_ao.md` §6）；从站线上地址 = 基址 + 组合根上电采样并锁存的拨码码
-（`modbus_ao.md` §2.3）；启动序 channels→modbus→cold_junction（§8）。
+（`modbus_ao.md` §2 第 3 条）；出厂校准解锁、系数表与前端量见 `modbus_ao.md` §4–§6 与
+`docs/manual/modbus_registers.md`；启动序 channels→modbus→cold_junction（§8）。
 
 ## 2. 需求与可度量约束
 
@@ -70,7 +74,7 @@
 | 周期/响应 | 每通道 2.5~100 Hz（13 档 `rate_code_t`）；冷端 1 Hz；断线检测窗口 3 s（正常测量期）+ 切换空窗，确认断线后锁存 Broken（Detecting 子状态）并每 1 s 重检（不采样、不 disable）；稳定规则：每相建立 2 个转换，`ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS` = 2；`enable`→`check` PENDING 循环→`disable` 三步非阻塞契约（健康或检查错误路径）；TC/PT100 检测相统一固定 100 Hz，PT100 每相 settle=20 ms、检测相窗口恒约 40 ms（P/N 两相各 20 ms），TC 检测相等待 150 ms（GAIN_16 下约 73 ms 即饱和，150 ms 为实测收紧后的保守值）；`disable` 后恢复测量按通道原速率再等 2 个转换周期（默认 10 Hz 为 200 ms），从进入检测（或重检恢复）到首个测量值 PT100 = 40 ms + 通道 settle、TC = 150 ms + 通道 settle（通道 100 Hz 时 60/170 ms，默认 10 Hz 时 240/350 ms））；Modbus 应答 ≤ 一个最长他人 RTC（目标 ≤ 40 ms） |
 | 最坏突发 | 启动 ≤8×`CONFIG_SET_SIG`；写帧限单通道块（1 帧 1 条配置事件）；测量发布 8×100 Hz = 800 事件/s |
 | 最长 RTC | 通道采样步 ≤ 1 ms；冷端步 ≤ 3 ms；Modbus 读帧 ≤ 0.5 ms；写帧（含同步固化）≤ 30 ms |
-| RAM 预算 | 新增 ≈ 5.2~5.7 KB，目标总占用 ≤ 10/16 KB |
+| 资源约束 | ROM 链接 60 KB、SRAM 16 KB 硬门；实时占用与余量以链接器输出为准，本文不维护构建基线 |
 | 故障与安全 | 加载失败不下发不顶替（b2；基址回默认1），固化失败EX04+b1 |
 | 地址与断言 | 拨码采样失败按码0、非法基址为1，不置b2/b3；断言fail-safe停机 |
 
@@ -91,9 +95,9 @@
 
 | 对象 | 职责/不变量 | 独占资源 | 优先级 | 最长 RTC | 选择理由 |
 | --- | --- | --- | --- | --- | --- |
-| `AoChannel` ×8 | 该通道采集全生命周期：配置应用、采样滤波（码值中值-3+EMA，`channel_filter` 纯模块）、换算、校准、断线检测循环、通道状态；不变量：测量/断线硬件模式互斥 | 本通道 `analog_input_t` | 2..9 | ≤ 1 ms | 8 路各有速率/模式/故障生命周期 |
+| `AoChannel` ×8 | 该通道采集全生命周期：配置与工厂系数应用、采样滤波、未校准 M、工厂 k/b、传感器/量程与用户校准、断线检测循环、通道状态；公共转换结果必须有限，否则状态 8；不变量：测量/断线硬件模式互斥 | 本通道 `analog_input_t` | 2..9 | ≤ 1 ms | 8 路各有速率/模式/故障生命周期 |
 | `AoColdJunction` | 冷端温度供给与有效性；不变量：`CJC_SIG` 每 1 s 心跳（含失败时 invalid） | TMP75 + 软 I2C 总线 | 10 | ≤ 3 ms | 整板唯一 TMP75/I2C 主，多 TC 共享一个冷端源 |
-| `AoModbus` | 协议、事务、持久化、地址/故障 | 从站核心、分区 | 11 | 见§2 | ISR 队列；同步固化 |
+| `AoModbus` | 协议、事务、持久化、地址/故障、默认锁定的出厂校准维护 | 从站核心、分区 | 11 | 见§2 | ISR 队列；同步固化 |
 
 AoModbus 负责协议终结、类型化镜像、写事务、持久化、地址与故障位域合成；写事务校验后
 同步固化并回读，再更新镜像。最长 RTC：写帧（含同步固化）≤30 ms，其余≤0.5 ms。
@@ -111,10 +115,10 @@ AoModbus 负责协议终结、类型化镜像、写事务、持久化、地址�
 | --- | --- | --- | --- | --- | --- | --- |
 | `FRAME_SIG` | 无参 | TMR14/USART ISR（`on_frame_received`）→ `AoModbus` | 直接 FIFO | 静态 | 每帧一次 | ≤1 在途（核心 CAPTURED 期丢弃字节） |
 | `TX_DONE_SIG`/`TX_TIMEOUT_SIG` | 无参 | TX ISR → `AoModbus` | 直接 FIFO | 静态 | 仅诊断计数 | ≤1 在途 |
-| `CONFIG_SET_SIG` | `{ch, cfg}`（`ch` **0 基**，与镜像/KV/寄存器块同基） | `AoModbus`（启动加载 / 写帧提交成功）→ 8×`AoChannel` | 发布—订阅 | 动态 池B | 仅提交成功后发布；接收者按 `ch` 过滤；命中→改配隔离（channel_ao.md §6） | 启动 ≤8；写帧 1 |
+| `CONFIG_SET_SIG` | `{ch, cfg, cal}`（`ch` **0 基**，与镜像/KV/寄存器块同基） | `AoModbus`（启动加载 / 原配置写帧提交成功）→ 8×`AoChannel` | 发布—订阅 | 动态 池B | 仅提交成功后发布；cfg 为新配置、cal 固定取 active_cal；接收者按 `ch` 过滤并复制 cfg/cal；命中→改配隔离（channel_ao.md §6）；校准写本身不发布 | 启动 ≤8；写帧 1 |
 | `APPLY_SIG` | 无 | `applyEvt` 自投（静态，8 通道共用） | 自投 FIFO | 静态 | 仅 Unconfigured 响应：`configure(pending)`→先检后测重入 | 每次改配 1 |
-| `CFG_APPLIED_SIG` | `{ch, applied}` | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | apply 成功发布 `applied=1`，AoModbus 记 `config.applied[ch]=1`；运行期断线检测写失败降级发布 `applied=0` 清记账；configure 失败不发布（状态 7 + 同值重写重试） | 每次改配成功 1 / 降级 1 |
-| `MEASURE_SIG` | `{ch, value, status}`（status 为 `ch_status_t`） | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | `status == 0` 时 value = 滤波后工程值；`status != 0`（1..8）时 value = 规范静默 NaN（float32 位型 `0x7FC00000`，channel_ao.md §5）；每次采样一条，断线检查 OK 且故障时首次揭示与锁存期每 1 s 重检完成各发布一条，恢复 0 随首个测量值；只保留最新，镜像覆盖写 | 8×100 Hz = 800/s（正常测量期） |
+| `CFG_APPLIED_SIG` | `{ch, applied}` | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | apply 成功发布 `applied=1`，AoModbus 置 `config.applied_mask` 对应位；运行期断线检测写失败降级发布 `applied=0` 清对应位；configure 失败不发布（状态 7 + 同值重写重试） | 每次改配成功 1 / 降级 1 |
+| `MEASURE_SIG` | `{ch, value, frontend, status}`（status 为 `ch_status_t`） | `AoChannel` → `AoModbus` | 发布—订阅 | 动态 池A | `status == 0` 时 value = 滤波后工厂/用户校准工程值，frontend = 工厂校正前未校准 M；`status != 0`（1..8）时两者均为规范 NaN `0x7FC00000`；每次采样一条，断线检查 OK 且故障时首次揭示与锁存期每 1 s 重检完成各发布一条，恢复 0 随首个测量值；只保留最新，镜像覆盖写 | 8×100 Hz = 800/s（正常测量期） |
 | `CJC_SIG` | `{temp_c, valid}` | `AoColdJunction` → 8×`AoChannel`、`AoModbus` | 发布—订阅 | 动态 池A | 心跳 1 Hz，通道缓存最近一条 | 1 Hz + 启动 1 |
 | `SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG` | 无参 | 各 AO 时间事件自投 | 自投 FIFO | 静态 `QTimeEvt` | 迟到事件经改配隔离落 Unconfigured（channel_ao.md §6） | 见各 AO 文档 |
 | `DETECT_ABORT_SIG` | 无参 | `AoChannel` 仅 `start_detection()` 失败（Checking entry 或 Broken→Checking 重检 enable 失败）时自投；检查/disable 失败不投递 | 自投 FIFO | 静态 | 仅 Detecting 超状态响应→Unconfigured（运行期写失败降级，按 FIFO 后续派发；channel_ao.md §4） | 失败时 1 |
@@ -150,11 +154,11 @@ static（FlashDB 直连），
 
 | 字段 | 类型 | 语义 | 校验/归一化 |
 | --- | --- | --- | --- |
-| `type` | `uint8_t` | 0=TC 1=PT100 2=4-20 mA 3=0-10 V | ∈{0..3} |
+| `type` | `uint8_t` | 0=TC 1=PT100 2=4-20 mA 3=0-10 V；`CH_TYPE_MAX=4` 表示类型数且无效 | 0..`CH_TYPE_MAX-1` |
 | `tc_type` | `uint8_t` | 0=B 1=E 2=J 3=K 4=N 5=R 6=S 7=T | TC 时 ∈{0..7}；非 TC 归一 0xFF |
 | `rate_code` | `uint16_t` | 速率枚举码（0..12，2=10 Hz 出厂默认） | ∈ 0..12 |
 | `linear_min`/`linear_max` | `float` | 线性输入上下限工程值（仅 2/3 型） | 有限浮点；非线性型归一 0.0 |
-| `offset`/`gain` | `float` | 校准：`value = raw × gain + offset` | 有限浮点 |
+| `offset`/`gain` | `float` | 用户校准：`value = 换算工程值 × gain + offset`，在工厂 k/b 之后施加 | 有限浮点 |
 
 结构本体**就是** KV 值格式与寄存器块的编解码源，布局不得变动（尺寸以 `sizeof` 为准，
 加载路径按运行时长度校验）。
@@ -167,17 +171,34 @@ static（FlashDB 直连），
 （表值即 `ANALOG_INPUT_BOARD_RATE_*`），采样节拍 tick = `ceil(1e6/mHz)` 现算，
 速率恒 ≤ 标称（13 档中 9 档恰为整毫秒，15/30/60/80 Hz 向上取整，误差 ≤ 3.8%）。
 8 位置板卡布局由 `board_config.h` 的 `BOARD_POSITIONS` 单宏承载：`reg_map` 跨度表与 KV 默认表
-（`cfg/ch0..7` + `dev/addr`，共 9 行，编译期守卫）都由它展开。
+（`cfg/ch0..7`、`dev/addr`、`cal/ch0..7`，共 17 行）都由它展开。
 
-### 持久化格式（无版本管理）
+### 工厂校准模型 `ch_cal_t`（`app.h`）
 
-KV 键 `cfg/ch0`..`cfg/ch7`（值 = `ch_config_t` 本体）、`dev/addr`（值 = u16，
-出厂默认 1，基址范围 1..240）。线上从站地址 = 基址 + 组合根上电采样并锁存的 3 位拨码码
+固定 32 B：`float k[4]` 与 `float b[4]` 各 16 B，槽 0/1/2/3 = TC / PT100 / 4-20 mA /
+0-10 V，与 `ch_type_t` 的 0..`CH_TYPE_MAX-1` 同序，`CH_CAL_SLOT_COUNT` 由 `CH_TYPE_MAX`
+直接派生，TC 八个分型共用槽 0。对未校准前端物理量 M 执行
+`M' = M*k + b`，再做传感器/量程换算与用户 gain/offset。AoChannel 每实例保存 32 B 本地副本，
+构造为 identity，只在命中 `CONFIG_SET_SIG` 时复制事件中的 cal，不新增状态机状态。
+
+`app/channel_cal.h/.c` 是纯逻辑模块：identity、有限值、k=0.5..2.0、b 按槽限幅（TC ±10 mV、
+PT100 ±50 ohm、4-20 mA ±10 mA、0-10 V ±5 V）及 32 B `ch_cal_t` 校验。协议写入与 KV 读入
+分别在边界调用同一 `ch_cal_validate()`；不增加观察日志。
+
+### 持久化格式（cfg/cal 均无版本字段）
+
+KV 键 `cfg/ch0`..`cfg/ch7`（值 = `ch_config_t` 本体）、`cal/ch0`..`cal/ch7`（值 = 32 B
+`ch_cal_t`：`float k[4]`、`float b[4]`，无头字段）、`dev/addr`（值 = u16，出厂默认 1，基址范围 1..240）。
+KV 值直接为 `ch_cal_t`，无头字段、无版本字段。
+cal 随 cfg/dev 进入 `param_defaults` 并预写 identity；缺键、CRC 坏键及可读损坏均回 identity
+并清 `cal_ok_mask` 对应位（b2），成功重写置位。FlashDB 仍无法区分 CRC 坏键与真正缺键，二者同走
+不可查找路径但均置 b2，见 `modbus_ao.md` §5。
+线上从站地址 = 基址 + 组合根上电采样并锁存的 3 位拨码码
 （0..7）。加载侧按
-各键的语义与范围校验：缺失/损坏/非法一律加载失败——通道不下发、不顶替、报 b2；地址
+各键的语义与范围校验：cfg 缺失/损坏/非法一律加载失败——通道不下发、不顶替、报 b2；cal 缺键、不可读及损坏均 identity + 清 cal_ok_mask 位/b2；地址
 基址例外地回到默认基址 1 并保留加载失败标志（详见 `modbus_ao.md` §5–§6）。空 flash 首启
 由默认表物化、不报故障；`FDB_KV_AUTO_UPDATE` 保持关闭（防静默补键掩盖损坏）。
-固件出厂即固定，KV 布局仅开发期演进（全片擦除/重下发即足），不设版本字段。
+cfg/addr/cal 均不设版本字段；cal 默认表预写 identity，不改变既有 cfg/addr 布局。
 
 ## 6. 定时与过期（总表）
 
@@ -215,12 +236,13 @@ QV 协作内核：任一 AO 的响应窗口 = 他人最长 RTC（AoModbus 写回
 
 | 事件池 | 块 | 块数 | 依据 | RAM |
 | --- | --- | --- | --- | --- |
-| 池A（MEASURE/CFG_APPLIED/CJC） | 20 B | 16 | 一轮发布 8×MEASURE+1×CJC + 裕量 | 320 B |
-| 池B（CONFIG_SET） | 32 B | 16 | 启动 ≤8 实例 + 裕量 | 512 B |
+| 池A（MEASURE/CFG_APPLIED/CJC） | 24 B | 16 | `measure_evt_t=24 B`，一轮发布 8×MEASURE+1×CJC + 裕量 | 384 B |
+| 池B（CONFIG_SET） | 64 B | 16 | `config_set_evt_t=64 B`（含 32 B cal），启动 ≤8 实例 + 裕量 | 1024 B |
 
-其余：静态事件 5 个（ROM：`applyEvt`、`detectAbortEvt`、`frameEvt`、`txDoneEvt`、`txTimeoutEvt`）；AO 结构实测 2.0 KB（8×通道 204 B（含 24 B 滤波状态）
-+ 冷端 76 B + Modbus 284 B；25 个 QTimeEvt 内嵌其中，不另计）；Modbus 缓冲 512 B；
-FDB 缓存 1.5~2 KB——加队列 496 B 与事件池 832 B，合计新增 ≈ 5.2~5.7 KB。CPU 预算
+其余：静态事件 5 个（`applyEvt`、`detectAbortEvt`、`frameEvt`、`txDoneEvt`、`txTimeoutEvt`）。
+AO 结构以编译器为准，本文不维护 ROM/RAM 构建基线；25 个 QTimeEvt 内嵌 AO。
+校准引入 AoChannel 每实例 32 B cal、AoModbus 每通道 32 B cal 与 4 B frontend 镜像，
+另有本次启动 active_cal 32 B/通道；事件池较原 20/32 B 块分别增加 64 B 与 512 B。CPU 预算
 **待实测**（-O1）：
 8 通道全开 100 Hz ≈ 64% CPU 估算；超预算处置顺序：限 Σ 采样率 → `analog_input_math`
 单独 -O1 → 降最大档位，不得丢样本维持"稳定"。
@@ -246,7 +268,7 @@ QF_run();
 ```
 
 1. **订阅者先于发布者**：AoModbus 初始转换（`QActive_start` 内、`QF_run` 前）加载
-   参数并发布启动 `CONFIG_SET_SIG`，故 8 通道必须先启动（订阅在各 AO 初始转换内）。
+   参数（cfg/cal/addr）并发布启动 `CONFIG_SET_SIG{ch,cfg,cal}`，故 8 通道必须先启动（订阅在各 AO 初始转换内）。
    向未启动对象投递由 `QActive_post_` 断言兜底。
 2. **参数库在构造内打开**：`modbus_ao_ctor()` 内调用 `fdb_kvdb_init()` 打开
    `fdb_kvdb` 分区；打开失败 = `store.db_ok=0` → b3、后续提交恒 EX 04（fail-safe）。
@@ -277,21 +299,23 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
   debug 级）；`board` 初始化/故障诊断），严禁采样值
   或统计窗观测日志；L2 状态机轨迹仅在 `app_test` 编译。异常现场 `Q_onError` RTT
   直写（ISR 安全）；不使用 QS/QSpy。
-- 宿主测试 4 个纯逻辑可执行（`tests/run_host_tests.ps1`，`-Suite fast|full`，默认
-  `fast`；当前两层等价）：`test_reg_map`（纯映射）、`test_analog_input_convert`
-  （仅头文件转换公式）、`test_channel_filter`（码值滤波纯模块）、
+- 宿主测试 5 个纯逻辑可执行（`tests/run_host_tests.ps1`，`-Suite fast|full`，默认
+  `fast`；当前两层等价）：`test_reg_map`（纯映射、工厂跨度/编解码）、`test_analog_input_convert`
+  （仅头文件转换公式、未校准 M 与工厂 k/b 锚点）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、`test_channel_filter`（码值滤波纯模块）、
   `test_channel_filter_disabled`（同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通
   变体）。只链接纯逻辑源码，不链接 QP/C，不含设备或 FlashDB 假件。
 - 板上测试固件（EIDE 独立 target，用 switch target 构建/烧录）：
   - `board_test`：驱动层 RTT 命令树六用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、
     不属于六个驱动用例（手册 `board_test/README.md`）。
   - `app_test`：应用层逐 AO 隔离状态机测试（L2 轨迹；`modbus_ao_test` 的
-    `writetest` 覆盖上板写语义守护；手册 `app_test/README.md`）。
+    `writetest` 与 `caltest` 覆盖上板写语义守护；手册 `app_test/README.md`）。
 - 上板验证要点（尚未在硬件收口）：写事务全路径（EX 00=已固化 / 03 整帧拒绝 /
-  04+b1；`app_test` 的 `writetest` 提供上板回归）、掉电循环（旧值或新值）、断线码
+  04+b1；`app_test` 的 `writetest`/`caltest` 提供上板回归）、掉电循环（旧值或新值）、断线码
   （TC 2 / PT100 3、4、5）、冷端失效 ≤3 s（3 拍）内 b0、8×100 Hz 压测低水位、Modbus
   应答时序、拨码 RC 等待（生产复用 300 ms、board_test 局部 `BT_DIP_SETTLE_WAIT_MS`=5 ms）、
   组合根上电采样一次与 `dip_code` 注入、拨码 0..7 与基址合成/边界/旧值大于 240 加载失败，
   采样失败按码 0 退化基址、运行期拨动地址不变及复位后生效、board_test addr 实时诊断，
   app_test 每次 enter 重新采样与生产差异、升级地址偏移、`QActive_stop` 清理语义。
-  `writetest` 不覆盖寄存器 128、地址加载故障恢复或拨码采样失败回退。
+  `writetest` 不覆盖寄存器 128、地址加载故障恢复或拨码采样失败回退；`caltest` 不模拟真实 Flash 写失败或掉电。
+  校准待上板验证：解锁/复位锁定、四槽写回与复位生效、frontend 读数、锁定 EX02、校准损坏 b2、
+  返修单通道写与未装配 SKU 的 EX02。

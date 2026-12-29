@@ -9,6 +9,7 @@
  * 数据定义（地址、编码）遵循 docs/ao/modbus_ao.md 第 4 节。
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "app.h"
@@ -28,6 +29,21 @@ extern "C" {
 /** @brief 设备寄存器块的基址（保持寄存器）。 */
 #define REG_MAP_DEV_BASE 128U
 
+/** @brief 工厂校准解锁控制寄存器地址（保持寄存器）。 */
+#define REG_MAP_UNLOCK_BASE 129U
+
+/** @brief 工厂校准系数表的首地址（保持寄存器）。 */
+#define REG_MAP_CAL_BASE 130U
+
+/** @brief 每个工厂校准槽的寄存器数（k float32 + b float32）。 */
+#define REG_MAP_CAL_SLOT_LEN 4U
+
+/** @brief 每个通道的工厂校准块寄存器数（4 槽）。 */
+#define REG_MAP_CH_CAL_LEN 16U
+
+/** @brief 保持寄存器总长度（地址 0..257）。 */
+#define REG_MAP_HOLDING_LEN 258U
+
 /** @brief 每个通道遥测块的寄存器数（输入寄存器：float32 + 状态）。 */
 #define REG_MAP_CH_IN_LEN 3U
 
@@ -40,8 +56,17 @@ extern "C" {
 /** @brief 系统块的寄存器数（输入寄存器）。 */
 #define REG_MAP_SYS_LEN 3U
 
-/** @brief 输入寄存器总长度（地址 0..26，紧凑无保留占位）。 */
+/** @brief 原有输入寄存器总长度（地址 0..26，紧凑无保留占位）。 */
 #define REG_MAP_INPUT_LEN 27U
+
+/** @brief 未校准前端物理量扩展块首地址（输入寄存器）。 */
+#define REG_MAP_FRONTEND_BASE 27U
+
+/** @brief 每通道未校准前端物理量的寄存器数（float32）。 */
+#define REG_MAP_FRONTEND_CH_LEN 2U
+
+/** @brief 扩展输入块的结束地址（不含；27..42 为各通道独立块）。 */
+#define REG_MAP_FRONTEND_END 43U
 
 /** @brief 出厂默认 Modbus 从站地址基址（1）。 */
 #define REG_MAP_DEFAULT_DEV_ADDR MODBUS_SLAVE_ADDRESS_MIN
@@ -66,7 +91,10 @@ typedef enum {
 typedef enum {
     REG_SPAN_CH_CFG = 0, /**< 通道配置块（10 个寄存器）。 */
     REG_SPAN_DEV,        /**< 设备寄存器（从站地址基址）。 */
-    REG_SPAN_INPUT       /**< 输入区（27 个寄存器连续布局）。 */
+    REG_SPAN_UNLOCK,     /**< 出厂校准解锁状态/控制寄存器 129。 */
+    REG_SPAN_CH_CAL,     /**< 通道出厂校准块（16 个寄存器）。 */
+    REG_SPAN_INPUT,      /**< 原输入区（27 个寄存器连续布局）。 */
+    REG_SPAN_FRONTEND    /**< 通道未校准前端物理量（2 个寄存器）。 */
 } reg_span_kind_t;
 
 /** @brief 一个连续的已映射区域（跨度）。 */
@@ -94,6 +122,37 @@ modbus_slave_exception_t reg_map_check(reg_space_t space,
                                        uint16_t start,
                                        uint16_t count,
                                        const reg_span_t** out);
+
+/** @brief 通道校准块基址 = 130 + 16*ch（ch 为 0 基）。 */
+#define REG_MAP_CH_CAL_BASE(ch) \
+    ((uint16_t)(REG_MAP_CAL_BASE + REG_MAP_CH_CAL_LEN * (uint16_t)(ch)))
+
+/** @brief 通道未校准前端块基址 = 27 + 2*ch（ch 为 0 基）。 */
+#define REG_MAP_CH_FRONTEND_BASE(ch) \
+    ((uint16_t)(REG_MAP_FRONTEND_BASE + REG_MAP_FRONTEND_CH_LEN * (uint16_t)(ch)))
+
+/**
+ * @brief 判断访问范围是否触及锁定保护的校准或前端区。
+ *
+ * @param space 保持寄存器或输入寄存器空间。
+ * @param start 首地址（0 基）。
+ * @param count 寄存器数量；0 不触及，由 reg_map_check() 拒绝。
+ * @return 锁定态需保护的 130..257 或 27..42 被触及时返回 true，否则 false。
+ */
+bool reg_map_cal_touches(reg_space_t space,
+                         uint16_t start,
+                         uint16_t count);
+
+/**
+ * @brief 判断工厂校准写入是否为完整且槽对齐的 4 寄存器记录。
+ *
+ * @param start 首地址（0 基）。
+ * @param count 寄存器数量。
+ * @return 地址位于 130..257、count=4 且相对校准表基址按 4 对齐时返回 true。
+ * @note 只判断记录形状与总范围；SKU 装配、跨 span 和解锁状态仍由调用边界检查。
+ */
+bool reg_map_cal_write_valid(uint16_t start,
+                             uint16_t count);
 
 /*----------------------------------------------------------------------------*/
 /* 通道配置块编解码（10 个寄存器）                                            */
@@ -132,6 +191,28 @@ void reg_map_dev_encode(uint16_t addr,
 uint16_t reg_map_dev_decode(const uint8_t* buf);
 
 /*----------------------------------------------------------------------------*/
+/* 工厂校准块编解码（16 个寄存器）                                            */
+/*----------------------------------------------------------------------------*/
+
+/**
+ * @brief 把通道 4 槽校准系数编码为 16 个大端寄存器。
+ *
+ * @param cal 待编码的非空系数；无需已校验。
+ * @param buf 接收 REG_MAP_CH_CAL_LEN * 2 字节，按 k、b 槽序排列。
+ */
+void reg_map_cal_encode(const ch_cal_t* cal,
+                        uint8_t* buf);
+
+/**
+ * @brief 把 16 个大端寄存器解码为通道 4 槽校准系数。
+ *
+ * @param buf REG_MAP_CH_CAL_LEN * 2 字节，按 k、b 槽序排列。
+ * @param cal 接收系数的非空对象；布局解码后由调用方做语义限幅校验。
+ */
+void reg_map_cal_decode(const uint8_t* buf,
+                        ch_cal_t* cal);
+
+/*----------------------------------------------------------------------------*/
 /* 输入区                                                                     */
 /*----------------------------------------------------------------------------*/
 
@@ -156,6 +237,19 @@ void reg_map_input_encode(const float* value,
                           uint16_t start,
                           uint16_t count,
                           uint8_t* buf);
+
+/**
+ * @brief 按绝对地址编码一个通道的未校准前端物理量扩展块。
+ *
+ * @param frontend 每通道 M（BOARD_CHANNEL_COUNT 项）。
+ * @param start 首地址（27..42），请求须位于 reg_map_check() 命中的单通道块内。
+ * @param count 寄存器数量，1..2。
+ * @param buf 接收 count * 2 字节，float32 高字在前。
+ */
+void reg_map_frontend_encode(const float* frontend,
+                             uint16_t start,
+                             uint16_t count,
+                             uint8_t* buf);
 
 /*----------------------------------------------------------------------------*/
 /* 设备故障字                                                                 */

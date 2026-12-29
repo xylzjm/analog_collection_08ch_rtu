@@ -94,17 +94,10 @@ static void fault_exec(char* tok[], uint8_t argc)
 
 void cold_junction_ao_test_help(void)
 {
-    (void)SEGGER_RTT_printf(
-        0U, "cold_junction_ao_test: AoColdJunction isolation\r\n");
-    (void)SEGGER_RTT_printf(0U, "  help                  this list\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  exit | back           stop AO and return\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  tick [n]              post n TICK_SIG (default 1, max 32)\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  fault on|off          inject TMP75 IO failure / recover\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  state                 print current AO state\r\n");
+    (void)SEGGER_RTT_WriteString(0U,
+                                 "cold_junction_ao_test:\r\n"
+                                 "  help | exit | back\r\n"
+                                 "  tick [n] | fault on|off | state\r\n");
 }
 
 void cold_junction_ao_test_exec(char* tok[], uint8_t argc)

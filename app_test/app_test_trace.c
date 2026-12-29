@@ -17,19 +17,19 @@ static app_test_trace_hook_t* hooks[TRACE_HOOK_MAX];
 static char const* signal_name(enum_t sig)
 {
     switch ( sig ) {
-        case CONFIG_SET_SIG:   return "CONFIG_SET_SIG";
-        case APPLY_SIG:        return "APPLY_SIG";
-        case CFG_APPLIED_SIG:  return "CFG_APPLIED_SIG";
-        case MEASURE_SIG:      return "MEASURE_SIG";
-        case CJC_SIG:          return "CJC_SIG";
-        case SAMPLE_SIG:       return "SAMPLE_SIG";
-        case SETTLE_SIG:       return "SETTLE_SIG";
-        case BREAK_WINDOW_SIG: return "BREAK_WINDOW_SIG";
-        case TICK_SIG:         return "TICK_SIG";
-        case FRAME_SIG:        return "FRAME_SIG";
-        case TX_DONE_SIG:      return "TX_DONE_SIG";
-        case TX_TIMEOUT_SIG:   return "TX_TIMEOUT_SIG";
-        case DETECT_ABORT_SIG: return "DETECT_ABORT_SIG";
+        case CONFIG_SET_SIG:   return "CFG";
+        case APPLY_SIG:        return "APPLY";
+        case CFG_APPLIED_SIG:  return "APPLIED";
+        case MEASURE_SIG:      return "MEASURE";
+        case CJC_SIG:          return "CJC";
+        case SAMPLE_SIG:       return "SAMPLE";
+        case SETTLE_SIG:       return "SETTLE";
+        case BREAK_WINDOW_SIG: return "BREAK";
+        case TICK_SIG:         return "TICK";
+        case FRAME_SIG:        return "FRAME";
+        case TX_DONE_SIG:      return "TXDONE";
+        case TX_TIMEOUT_SIG:   return "TXTIME";
+        case DETECT_ABORT_SIG: return "ABORT";
         default:               return NULL;
     }
 }
@@ -76,25 +76,21 @@ static void trace_dispatch(QAsm* const me,
     after = QASM_GET_STATE_HANDLER(me);
 
     sig = signal_name((enum_t)e->sig);
-    if ( before != after ) {
-        (void)SEGGER_RTT_printf(0U, "%s: ", hook->label);
-        if ( sig != NULL ) {
-            (void)SEGGER_RTT_printf(0U, "%s", sig);
+    if ( sig != NULL ) {
+        if ( before != after ) {
+            (void)SEGGER_RTT_printf(0U, "%s:%s:%s->%s\r\n", hook->label, sig,
+                                    state_label(hook, before), state_label(hook, after));
         } else {
-            (void)SEGGER_RTT_printf(0U, "sig_%u", (unsigned)e->sig);
+            (void)SEGGER_RTT_printf(0U, "%s:%s@%s\r\n", hook->label, sig,
+                                    state_label(hook, before));
         }
-        (void)SEGGER_RTT_printf(0U, ": %s -> %s\r\n",
-                                state_label(hook, before),
+    } else if ( before != after ) {
+        (void)SEGGER_RTT_printf(0U, "%s:sig_%u:%s->%s\r\n", hook->label,
+                                (unsigned)e->sig, state_label(hook, before),
                                 state_label(hook, after));
     } else {
-        (void)SEGGER_RTT_printf(0U, "%s: sig=", hook->label);
-        if ( sig != NULL ) {
-            (void)SEGGER_RTT_printf(0U, "%s", sig);
-        } else {
-            (void)SEGGER_RTT_printf(0U, "%u", (unsigned)e->sig);
-        }
-        (void)SEGGER_RTT_printf(0U, " @ %s (no transition)\r\n",
-                                state_label(hook, before));
+        (void)SEGGER_RTT_printf(0U, "%s:sig_%u@%s\r\n", hook->label,
+                                (unsigned)e->sig, state_label(hook, before));
     }
 }
 

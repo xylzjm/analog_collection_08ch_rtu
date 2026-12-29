@@ -12,7 +12,6 @@
  */
 
 #include <stdint.h>
-#include <string.h>
 
 #include "board_config.h"
 #include "qpc.h"
@@ -30,7 +29,8 @@ typedef enum {
     CH_TYPE_TC     = 0, /**< 热电偶。 */
     CH_TYPE_PT100  = 1, /**< RTD（热电阻）。 */
     CH_TYPE_4_20MA = 2, /**< 电流输入。 */
-    CH_TYPE_0_10V  = 3  /**< 电压输入。 */
+    CH_TYPE_0_10V  = 3, /**< 电压输入。 */
+    CH_TYPE_MAX    = 4  /**< 支持的输入类型数量（非有效类型码）。 */
 } ch_type_t;
 
 /** @brief 存放于 ch_config_t::tc_type 的热电偶分度类型码。 */
@@ -93,7 +93,8 @@ Q_ASSERT_STATIC((0U APP_RATE_LIST(APP_RATE_COUNT_ONE)) == CH_CONFIG_RATE_CODE_CO
  * 该结构体本身就是 KV 值格式（键 "cfg/chN"），也是寄存器块编码的来源，
  * 因此布局必须保持稳定。校验与归一化是同一次操作：语义相同的配置必须
  * 逐字节相等（modbus_ao.c 写事务中的变化检查依赖 memcmp）。该契约由
- * modbus_ao.c 中的校验强制：type 必须为 CH_TYPE_*；热电偶的 tc_type 必须
+ * modbus_ao.c 中的校验强制：type 必须为 0..CH_TYPE_MAX-1（CH_TYPE_MAX 本身无效）；
+ * 热电偶的 tc_type 必须
  * 为 CH_TC_TYPE_B..T，其余情况归一化为 CH_TC_TYPE_NONE；rate_code 必须为
  * 0..CH_CONFIG_RATE_CODE_MAX；四个浮点数必须均为有限值；非线性输入类型的
  * linear_min/linear_max 归一化为 0.0。
@@ -104,9 +105,24 @@ typedef struct {
     uint16_t rate_code; /**< 采样速率码，rate_code_t（0..12）。 */
     float linear_min;   /**< 线性输入下限，工程值。 */
     float linear_max;   /**< 线性输入上限，工程值。 */
-    float offset;       /**< 校准偏置：value = raw * gain + offset。 */
-    float gain;         /**< 校准增益。 */
+    float offset;       /**< 用户偏置：value = 工程值 * gain + offset。 */
+    float gain;         /**< 用户增益。 */
 } ch_config_t;
+
+/** @brief 每个通道的工厂校准槽数；槽序为 TC、PT100、4-20 mA、0-10 V。 */
+#define CH_CAL_SLOT_COUNT CH_TYPE_MAX
+
+/**
+ * @brief 一个通道的工厂两点校准系数，固定 32 B，无填充与版本字段。
+ *
+ * k[CH_CAL_SLOT_COUNT] 与 b[CH_CAL_SLOT_COUNT] 分别占 16 B，槽序与
+ * ch_type_t 的 0..CH_TYPE_MAX-1 一致；TC 八个分型共用槽 0。
+ * 对未校准前端物理量 M 执行 M' = M*k + b，再进行传感器/量程换算与用户 gain/offset。
+ */
+typedef struct {
+    float k[CH_CAL_SLOT_COUNT]; /**< 工厂校正增益，恒等值为 1.0。 */
+    float b[CH_CAL_SLOT_COUNT]; /**< 工厂校正偏置，恒等值为 0.0。 */
+} ch_cal_t;
 
 /** @brief 通道状态寄存器码（线上编码固定）。 */
 typedef enum {
@@ -121,29 +137,16 @@ typedef enum {
     CH_STATUS_OUT_OF_RANGE     = 8  /**< 转换超量程。 */
 } ch_status_t;
 
-/** @brief 通道故障时测量值的规范静默 NaN float32 位型（0x7FC00000）。 */
-#define CH_MEASURE_NAN_BITS 0x7FC00000UL
-
-/** @brief 生成通道故障时使用的规范静默 NaN float32（精确位型）。 */
-static inline float ch_measure_nan(void)
-{
-    uint32_t bits = (uint32_t)CH_MEASURE_NAN_BITS;
-    float value;
-
-    memcpy(&value, &bits, sizeof(value));
-    return value;
-}
-
 /*----------------------------------------------------------------------------*/
 /* 信号与事件载荷                                                             */
 /*----------------------------------------------------------------------------*/
 
 /** @brief 应用层信号。 */
 typedef enum {
-    CONFIG_SET_SIG = Q_USER_SIG, /**< {ch, cfg}：生效配置。 */
+    CONFIG_SET_SIG = Q_USER_SIG, /**< {ch, cfg, cal}：生效配置与工厂系数。 */
     APPLY_SIG,                   /**< 改配重入（静态）。 */
     CFG_APPLIED_SIG,             /**< {ch, applied}：通道配置接受/降级。 */
-    MEASURE_SIG,                 /**< {ch, value, status}：一次采样。 */
+    MEASURE_SIG,                 /**< {ch, value, frontend, status}：一次采样。 */
     CJC_SIG,                     /**< {temp_c, valid}：冷端心跳。 */
     SAMPLE_SIG,                  /**< 采样节拍（时间事件）。 */
     SETTLE_SIG,                  /**< 稳定/检查期限（时间事件）。 */
@@ -161,14 +164,16 @@ typedef struct {
     QEvt super;      /**< 事件头。 */
     uint8_t ch;      /**< 通道索引，0 基。 */
     ch_config_t cfg; /**< 新的生效配置。 */
+    ch_cal_t cal;    /**< 本次启动 active cal；普通改配也沿用，校准写后经复位才换值。 */
 } config_set_evt_t;
 
 /** @brief MEASURE_SIG 载荷（池 A）。 */
 typedef struct {
     QEvt super;      /**< 事件头。 */
     uint8_t ch;      /**< 通道索引，0 基。 */
-    float value;     /**< 校准后的工程值；status != CH_STATUS_OK 时为规范 NaN。 */
-    uint16_t status; /**< 通道状态码（ch_status_t）；非 0 时 value 为规范 NaN。 */
+    float value;     /**< 工厂校准与用户校准后的工程值；非 OK 时为规范 NaN。 */
+    float frontend;  /**< 未校准前端物理量 M；非 OK 时为规范 NaN。 */
+    uint16_t status; /**< 通道状态码（ch_status_t）；非 0 时两个 float 均为 NaN。 */
 } measure_evt_t;
 
 /** @brief CFG_APPLIED_SIG 载荷（池 A）。 */
@@ -186,7 +191,7 @@ typedef struct {
 } cjc_evt_t;
 
 /* 池 A 存放 MEASURE_SIG、CFG_APPLIED_SIG 与 CJC_SIG；measure_evt_t 必须是
- * 最大的块。 */
+ * 最大的块。池块尺寸随事件类型自动取齐，数量不随校准字段改变。 */
 Q_ASSERT_STATIC(sizeof(cfg_applied_evt_t) <= sizeof(measure_evt_t));
 Q_ASSERT_STATIC(sizeof(cjc_evt_t) <= sizeof(measure_evt_t));
 

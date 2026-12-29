@@ -10,6 +10,7 @@
 #include "analog_input_board.h"
 #include "app_test_trace.h"
 #include "channel_ao.h"
+#include "channel_cal.h"
 
 static channel_ao_t channels[BOARD_CHANNEL_COUNT];
 static QEvtPtr channel_queue[BOARD_CHANNEL_COUNT][CHANNEL_AO_QUEUE_LEN];
@@ -43,7 +44,7 @@ static uint8_t parse_type(char const* text, uint8_t* type)
         return 1U;
     }
     if ( (app_test_u32_parse(text, &value) != 0U)
-         && (value <= (uint32_t)CH_TYPE_0_10V) ) {
+         && (value < (uint32_t)CH_TYPE_MAX) ) {
         *type = (uint8_t)value;
         return 1U;
     }
@@ -258,6 +259,7 @@ static void config_exec(char* tok[], uint8_t argc)
     evt      = Q_NEW(config_set_evt_t, CONFIG_SET_SIG);
     evt->ch  = (uint8_t)ch;
     evt->cfg = cfg;
+    ch_cal_identity(&evt->cal);
     QACTIVE_PUBLISH(&evt->super, (void*)0);
     (void)SEGGER_RTT_printf(0U, "inject CONFIG_SET_SIG ch%u\r\n",
                             (unsigned)ch);
@@ -349,33 +351,15 @@ static void status_exec(char* tok[], uint8_t argc)
 
 void channel_ao_test_help(void)
 {
-    (void)SEGGER_RTT_printf(0U,
-                            "channel_ao_test: per-channel AO isolation\r\n");
-    (void)SEGGER_RTT_printf(0U, "  help                  this list\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  exit | back           stop AOs and return\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  ao start <n|all>      start one or all channels\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  ao stop <n|all>       stop one or all channels\r\n");
-    (void)SEGGER_RTT_printf(0U, "  ao list               list channel states\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  config <ch> <tc|pt100|ma|v> <tc_type> <rate>\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "         [lin_min lin_max offset gain]\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  cjc <temp_c> <valid>  publish CJC_SIG to channels\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  sample <ch>           post SAMPLE_SIG to channel\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  settle <ch>           post SETTLE_SIG to channel\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  breakwin <ch>         post BREAK_WINDOW_SIG to channel\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  status <ch>           print state and config\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  tc_type: 0..7 or b/e/j/k/n/r/s/t; rate: 0..12\r\n");
-    (void)SEGGER_RTT_printf(0U, "  channels 0-%u\r\n",
+    (void)SEGGER_RTT_WriteString(0U,
+                                 "channel_ao_test:\r\n"
+                                 "  help | exit | back\r\n"
+                                 "  ao start|stop <n|all> | ao list\r\n"
+                                 "  config <ch> <tc|pt100|ma|v> <tc_type> <rate>\r\n"
+                                 "         [lin_min lin_max offset gain]\r\n"
+                                 "  cjc <temp_c> <valid>\r\n"
+                                 "  sample|settle|breakwin <ch> | status <ch>\r\n");
+    (void)SEGGER_RTT_printf(0U, "tc_type 0..7/b,e,j,k,n,r,s,t; rate 0..12; ch 0-%u\r\n",
                             (unsigned)(BOARD_CHANNEL_COUNT - 1U));
 }
 

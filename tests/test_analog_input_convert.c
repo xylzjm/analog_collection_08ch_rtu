@@ -7,6 +7,7 @@
  * ——这类缺陷在目标板上看起来像校准问题——会在这里失败。
  */
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -227,6 +228,547 @@ static void test_sample_dispatch(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* 未校准前端物理量 M                                                         */
+/*----------------------------------------------------------------------------*/
+
+static void test_frontend_quantities(void)
+{
+    float frontend;
+
+    /* 半正量程码 2^22，各单位直接由 2.5 V、5:1、200 ohm 与 1650 ohm 推导。 */
+    CHECK(analog_input_convert_frontend(ANALOG_INPUT_TYPE_THERMOCOUPLE,
+                                        4194304, &frontend)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 39.0625f) <= 0.00001f); /* 2500 mV / 32 的半量程。 */
+    CHECK(analog_input_convert_frontend(ANALOG_INPUT_TYPE_PT100, 4194304, &frontend)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 206.25f) <= 0.00001f);
+    CHECK(analog_input_convert_frontend(ANALOG_INPUT_TYPE_4_20MA, 4194304, &frontend)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 15.625f) <= 0.00001f);
+    CHECK(analog_input_convert_frontend(ANALOG_INPUT_TYPE_0_10V, 4194304, &frontend)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 6.25f) <= 0.00001f);
+
+    /* M 不带冷端补偿，也保留负电压/负电动势的符号。 */
+    CHECK(analog_input_convert_frontend(ANALOG_INPUT_TYPE_THERMOCOUPLE,
+                                        -4194304, &frontend)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend + 39.0625f) <= 0.00001f);
+    CHECK(analog_input_convert_frontend((analog_input_type_t)99, 0, &frontend)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_frontend(ANALOG_INPUT_TYPE_PT100, 0, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+}
+
+/*----------------------------------------------------------------------------*/
+/* 工厂 k/b 与既有恒等转换一致                                                  */
+/*----------------------------------------------------------------------------*/
+
+static void test_factory_identity(void)
+{
+    analog_input_conversion_context_t ctx;
+    float frontend;
+    float original;
+    float value;
+
+    ctx.cold_junction = 25.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 100.0f;
+    ctx.gain          = 2.0f;
+    ctx.offset        = 0.5f;
+
+    CHECK(analog_input_convert_sample(ANALOG_INPUT_TYPE_4_20MA,
+                                      ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                      4194304, &ctx, &original)
+          == ANALOG_INPUT_OK);
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_4_20MA,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              4194304, &ctx, 1.0f, 0.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(value - original) <= 0.0001f);
+    CHECK(fabsf(frontend - 15.625f) <= 0.00001f);
+
+    CHECK(analog_input_convert_sample(ANALOG_INPUT_TYPE_0_10V,
+                                      ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                      4194304, &ctx, &original)
+          == ANALOG_INPUT_OK);
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_0_10V,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              4194304, &ctx, 1.0f, 0.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(value - original) <= 0.0001f);
+    CHECK(fabsf(frontend - 6.25f) <= 0.00001f);
+
+    CHECK(analog_input_convert_sample(ANALOG_INPUT_TYPE_PT100,
+                                      ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                      4194304, &ctx, &original)
+          == ANALOG_INPUT_OK);
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_PT100,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              4194304, &ctx, 1.0f, 0.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(value - original) <= 0.0001f);
+    CHECK(fabsf(frontend - 206.25f) <= 0.00001f);
+
+    CHECK(analog_input_convert_sample(ANALOG_INPUT_TYPE_THERMOCOUPLE,
+                                      ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+                                      766324, &ctx, &original)
+          == ANALOG_INPUT_OK);
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_THERMOCOUPLE,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+                                              766324, &ctx, 1.0f, 0.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(value - original) <= 0.0001f);
+    CHECK(fabsf(frontend - 7.138f) <= 0.002f);
+}
+
+/*----------------------------------------------------------------------------*/
+/* 线性类型工厂校正与用户 gain/offset                                          */
+/*----------------------------------------------------------------------------*/
+
+static void test_factory_linear_calibration(void)
+{
+    analog_input_conversion_context_t ctx;
+    float frontend;
+    float value;
+
+    ctx.cold_junction = 0.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 100.0f;
+    ctx.gain          = 2.0f;
+    ctx.offset        = 0.5f;
+
+    /* M=15.625 mA，k=0.8、b=-0.5 后恰为 12 mA，工程量 50。 */
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_4_20MA,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              4194304, &ctx, 0.8f, -0.5f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 15.625f) <= 0.00001f);
+    CHECK(fabsf(value - 100.5f) <= 0.02f); /* 50 * 用户 gain 2 + offset 0.5。 */
+
+    /* 校正后 1 mA 仍按既有规则向 4 mA 以下外推。 */
+    ctx.gain   = 1.0f;
+    ctx.offset = 0.0f;
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_4_20MA,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              0, &ctx, 1.0f, 1.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 0.0f) <= 0.00001f);
+    CHECK(fabsf(value + 18.75f) <= 0.0001f);
+
+    /* M=6.25 V，k=1.2、b=-2.5 后恰为 5 V，工程量 50。 */
+    ctx.gain   = -2.0f;
+    ctx.offset = 3.0f;
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_0_10V,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              4194304, &ctx, 1.2f, -2.5f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 6.25f) <= 0.00001f);
+    CHECK(fabsf(value + 97.0f) <= 0.02f); /* 50 * (-2) + 3。 */
+
+    /* 校正后 -1 V 与 12.5 V 均不裁剪。 */
+    ctx.gain   = 1.0f;
+    ctx.offset = 0.0f;
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_0_10V,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              0, &ctx, 1.0f, -1.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(value + 10.0f) <= 0.0001f);
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_0_10V,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              8388608, &ctx, 1.0f, 0.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 12.5f) <= 0.00001f);
+    CHECK(fabsf(value - 125.0f) <= 0.0001f);
+}
+
+/*----------------------------------------------------------------------------*/
+/* PT100 工厂校正与 CVD/范围错误                                               */
+/*----------------------------------------------------------------------------*/
+
+static void test_factory_pt100_calibration(void)
+{
+    analog_input_conversion_context_t ctx;
+    float frontend;
+    float value;
+
+    ctx.cold_junction = 0.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 0.0f;
+    ctx.gain          = 3.0f;
+    ctx.offset        = -2.0f;
+
+    /* M=206.25 ohm，k=0.5、b=-3.125 后恰为 100 ohm，即 0 C。 */
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_PT100,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              4194304, &ctx, 0.5f, -3.125f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 206.25f) <= 0.00001f);
+    CHECK(fabsf(value + 2.0f) <= 0.001f);
+
+    ctx.gain   = 1.0f;
+    ctx.offset = 0.0f;
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_PT100,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              0, &ctx, 1.0f, 0.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(fabsf(frontend - 0.0f) <= 0.00001f);
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_PT100,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              0, &ctx, 1.0f, 10.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_PT100,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              8388608, &ctx, 1.0f, 0.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_pt100_resistance(0.0f, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_pt100_resistance(-1.0f, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_pt100_resistance(100.0f, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+}
+
+/*----------------------------------------------------------------------------*/
+/* 热电偶工厂校正、CJC 与范围错误                                               */
+/*----------------------------------------------------------------------------*/
+
+static void test_factory_thermocouple_calibration(void)
+{
+    analog_input_conversion_context_t ctx;
+    float frontend;
+    float value;
+
+    ctx.cold_junction = 25.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 0.0f;
+    ctx.gain          = 2.0f;
+    ctx.offset        = 3.0f;
+
+    /*
+     * 既有锚点：code=766324 的 M 约 7.138 mV，K 型 E(200)-E(25)=7.138 mV。
+     * k=1.25、b=-1.7845 仍得到约 7.138 mV，故温度仍为 200 C；
+     * CJC 查表在校正之后加入 E(25)=1.000 mV，最后用户换算为 403。
+     */
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_THERMOCOUPLE,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+                                              766324, &ctx, 1.25f, -1.7845f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 7.138f) <= 0.002f);
+    CHECK(fabsf(value - 403.0f) <= 0.3f);
+
+    /* code=0 时 M=0；b=-1 mV 加 E(25)=1.000 mV，合成 0 mV 即 0 C。 */
+    ctx.gain   = 1.0f;
+    ctx.offset = 0.0f;
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_THERMOCOUPLE,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+                                              0, &ctx, 1.0f, -1.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(frontend - 0.0f) <= 0.00001f);
+    CHECK(fabsf(value - 0.0f) <= 0.05f);
+
+    CHECK(analog_input_convert_thermocouple_emf(
+              ANALOG_INPUT_THERMOCOUPLE_TYPE_K, 7.138f, &ctx, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(value - 200.0f) <= 0.1f);
+
+    /* 校正后电动势远超 K 型范围，返回失败，但 M 仍是未校准的 78.125 mV。 */
+    CHECK(analog_input_convert_factory_sample(ANALOG_INPUT_TYPE_THERMOCOUPLE,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+                                              8388608, &ctx, 2.0f, 10.0f,
+                                              &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(fabsf(frontend - 78.125f) <= 0.00001f);
+    CHECK(analog_input_convert_thermocouple_emf(
+              ANALOG_INPUT_THERMOCOUPLE_TYPE_K, 7.138f, NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+}
+
+/*----------------------------------------------------------------------------*/
+/* 工厂对象入口的参数边界                                                      */
+/*----------------------------------------------------------------------------*/
+
+static void test_factory_object_and_args(void)
+{
+    analog_input_ops_t ops;
+    analog_input_t input;
+    analog_input_conversion_context_t ctx;
+    float frontend;
+    float original;
+    float value;
+
+    memset(&ops, 0, sizeof(ops));
+    input.ops                        = &ops;
+    input.config.type                = ANALOG_INPUT_TYPE_PT100;
+    input.config.thermocouple_type   = ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE;
+    input.config.sample_rate_millihz = 10000U;
+    ctx.cold_junction                = 0.0f;
+    ctx.linear_min                   = 0.0f;
+    ctx.linear_max                   = 0.0f;
+    ctx.gain                         = 1.0f;
+    ctx.offset                       = 0.0f;
+
+    CHECK(analog_input_convert_sample(ANALOG_INPUT_TYPE_PT100,
+                                      ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                      4194304, &ctx, &original)
+          == ANALOG_INPUT_OK);
+    CHECK(analog_input_convert_factory(&input, 4194304, &ctx, 1.0f, 0.0f,
+                                       &frontend, &value)
+          == ANALOG_INPUT_OK);
+    CHECK(fabsf(value - original) <= 0.0001f);
+    CHECK(analog_input_convert_factory(NULL, 0, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory(&input, 0, NULL, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory(&input, 0, &ctx, 1.0f, 0.0f, NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory(&input, 0, &ctx, 1.0f, 0.0f, &frontend, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory_sample((analog_input_type_t)99,
+                                              ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+                                              0, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    input.ops = NULL;
+    CHECK(analog_input_convert_factory(&input, 0, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_STATE);
+}
+
+/*----------------------------------------------------------------------------*/
+/* 非有限转换结果                                                              */
+/*----------------------------------------------------------------------------*/
+
+static void test_nonfinite_results(void)
+{
+    analog_input_conversion_context_t ctx;
+    float frontend;
+    float value;
+
+    /* 正常有限值在原公式与工厂路径上均不回归。 */
+    ctx.cold_junction = 25.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 100.0f;
+    ctx.gain          = 2.0f;
+    ctx.offset        = 0.5f;
+    CHECK((analog_input_convert_sample(
+               ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+               3221225, &ctx, &value)
+           == ANALOG_INPUT_OK)
+          && isfinite(value));
+    CHECK((analog_input_convert_sample(
+               ANALOG_INPUT_TYPE_0_10V, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+               3355443, &ctx, &value)
+           == ANALOG_INPUT_OK)
+          && isfinite(value));
+    CHECK((analog_input_convert_sample(
+               ANALOG_INPUT_TYPE_THERMOCOUPLE, ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+               766324, &ctx, &value)
+           == ANALOG_INPUT_OK)
+          && isfinite(value));
+    CHECK((analog_input_convert_sample(
+               ANALOG_INPUT_TYPE_PT100, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+               4194304, &ctx, &value)
+           == ANALOG_INPUT_OK)
+          && isfinite(value));
+    CHECK((analog_input_convert_factory_sample(
+               ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+               3221225, &ctx, 1.0f, 0.0f, &frontend, &value)
+           == ANALOG_INPUT_OK)
+          && isfinite(frontend) && isfinite(value));
+
+    /* 线性跨度相减溢出：原 helper、原公式与工厂路径都拒绝。 */
+    ctx.cold_junction = 0.0f;
+    ctx.linear_min    = -FLT_MAX;
+    ctx.linear_max    = FLT_MAX;
+    ctx.gain          = 1.0f;
+    ctx.offset        = 0.0f;
+    CHECK(analog_input_convert_linear(ANALOG_INPUT_TYPE_4_20MA, 3221225, &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_linear_frontend(ANALOG_INPUT_TYPE_4_20MA, 12.0f,
+                                               &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_sample(
+              ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              3221225, &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              3221225, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(isfinite(frontend) && (fabsf(frontend - 12.0f) <= 0.002f));
+
+    /* TC 的传感器温度本身有限，用户 gain 乘法溢出时最终结果失败。 */
+    ctx.cold_junction = 25.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 0.0f;
+    ctx.gain          = FLT_MAX;
+    ctx.offset        = 0.0f;
+    CHECK((analog_input_convert_thermocouple(
+               ANALOG_INPUT_THERMOCOUPLE_TYPE_K, 766324, &ctx, &value)
+           == ANALOG_INPUT_OK)
+          && isfinite(value));
+    CHECK(analog_input_convert_sample(
+              ANALOG_INPUT_TYPE_THERMOCOUPLE, ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+              766324, &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_THERMOCOUPLE, ANALOG_INPUT_THERMOCOUPLE_TYPE_K,
+              766324, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(isfinite(frontend) && (fabsf(frontend - 7.138f) <= 0.002f));
+
+    /* PT100 的最终用户 gain 乘法溢出同样失败。 */
+    ctx.cold_junction = 0.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 0.0f;
+    CHECK(analog_input_convert_sample(
+              ANALOG_INPUT_TYPE_PT100, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              4194304, &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_PT100, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              4194304, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(isfinite(frontend) && (fabsf(frontend - 206.25f) <= 0.00001f));
+
+    /* 0 V 映射得到 -FLT_MAX，再加 -FLT_MAX，覆盖最终用户 offset 加法溢出。 */
+    ctx.linear_min = -FLT_MAX;
+    ctx.linear_max = 0.0f;
+    ctx.gain       = 1.0f;
+    ctx.offset     = -FLT_MAX;
+    CHECK((analog_input_convert_linear(ANALOG_INPUT_TYPE_0_10V, 0, &ctx, &value)
+           == ANALOG_INPUT_OK)
+          && isfinite(value) && (value == -FLT_MAX));
+    CHECK(analog_input_convert_sample(
+              ANALOG_INPUT_TYPE_0_10V, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              0, &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_0_10V, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              0, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(frontend == 0.0f);
+
+    /* 公共 helper 收到非有限输入也不得写为成功。 */
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 100.0f;
+    ctx.cold_junction = 0.0f;
+    ctx.gain          = 1.0f;
+    ctx.offset        = 0.0f;
+    CHECK(analog_input_convert_linear_frontend(ANALOG_INPUT_TYPE_4_20MA, INFINITY,
+                                               &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_linear_frontend(ANALOG_INPUT_TYPE_4_20MA, NAN,
+                                               &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_pt100_resistance(INFINITY, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_pt100_resistance(NAN, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_thermocouple_emf(
+              ANALOG_INPUT_THERMOCOUPLE_TYPE_K, INFINITY, &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+    CHECK(analog_input_convert_thermocouple_emf(
+              ANALOG_INPUT_THERMOCOUPLE_TYPE_K, NAN, &ctx, &value)
+          == ANALOG_INPUT_ERR_CONVERSION);
+}
+
+/*----------------------------------------------------------------------------*/
+/* 公共转换入口的 NULL 契约                                                    */
+/*----------------------------------------------------------------------------*/
+
+static void test_public_null_contracts(void)
+{
+    analog_input_ops_t ops;
+    analog_input_t input;
+    analog_input_conversion_context_t ctx;
+    float frontend;
+    float value;
+
+    ctx.cold_junction = 25.0f;
+    ctx.linear_min    = 0.0f;
+    ctx.linear_max    = 100.0f;
+    ctx.gain          = 1.0f;
+    ctx.offset        = 0.0f;
+
+    CHECK(analog_input_convert_linear(ANALOG_INPUT_TYPE_4_20MA, 0, NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_linear(ANALOG_INPUT_TYPE_4_20MA, 0, &ctx, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_linear(ANALOG_INPUT_TYPE_4_20MA, 0, NULL, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_linear_frontend(ANALOG_INPUT_TYPE_4_20MA, 0.0f,
+                                               NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_linear_frontend(ANALOG_INPUT_TYPE_4_20MA, 0.0f,
+                                               &ctx, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_linear_frontend(ANALOG_INPUT_TYPE_4_20MA, 0.0f,
+                                               NULL, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_thermocouple(
+              ANALOG_INPUT_THERMOCOUPLE_TYPE_K, 0, &ctx, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_thermocouple_emf(
+              ANALOG_INPUT_THERMOCOUPLE_TYPE_K, 0.0f, NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_thermocouple_emf(
+              ANALOG_INPUT_THERMOCOUPLE_TYPE_K, 0.0f, &ctx, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_sample(
+              ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              0, &ctx, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              0, NULL, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              0, &ctx, 1.0f, 0.0f, NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              0, &ctx, 1.0f, 0.0f, &frontend, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory_sample(
+              ANALOG_INPUT_TYPE_4_20MA, ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE,
+              0, &ctx, 1.0f, 0.0f, NULL, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+
+    memset(&ops, 0, sizeof(ops));
+    input.ops                        = NULL;
+    input.config.type                = ANALOG_INPUT_TYPE_PT100;
+    input.config.thermocouple_type   = ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE;
+    input.config.sample_rate_millihz = 10000U;
+    CHECK(analog_input_convert_factory(&input, 0, NULL, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory(&input, 0, NULL, 1.0f, 0.0f, NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory(&input, 0, &ctx, 1.0f, 0.0f, NULL, &value)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory(&input, 0, &ctx, 1.0f, 0.0f, &frontend, NULL)
+          == ANALOG_INPUT_ERR_ARG);
+    CHECK(analog_input_convert_factory(&input, 0, &ctx, 1.0f, 0.0f, &frontend, &value)
+          == ANALOG_INPUT_ERR_STATE);
+}
+
+/*----------------------------------------------------------------------------*/
 /* 断线判定                                                                   */
 /*----------------------------------------------------------------------------*/
 
@@ -297,6 +839,14 @@ int main(void)
     test_pt100_input();
     test_thermocouple_input();
     test_sample_dispatch();
+    test_frontend_quantities();
+    test_factory_identity();
+    test_factory_linear_calibration();
+    test_factory_pt100_calibration();
+    test_factory_thermocouple_calibration();
+    test_factory_object_and_args();
+    test_nonfinite_results();
+    test_public_null_contracts();
     test_wire_verdicts();
     test_settle_delay();
 

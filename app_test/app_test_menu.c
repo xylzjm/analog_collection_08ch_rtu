@@ -13,18 +13,23 @@
 static QState menu_initial(ao_test_menu_t* const me, void const* const par);
 static QState menu_active(ao_test_menu_t* const me, QEvt const* const e);
 
+/** @brief 上下文名，索引与 app_test_ctx_t 一致。 */
+static char const* context_name(app_test_ctx_t ctx)
+{
+    static char const* const names[] = {
+        "", "modbus_ao_test", "cold_junction_ao_test", "channel_ao_test"};
+
+    return names[ctx];
+}
+
 static void main_help_print(void)
 {
-    (void)SEGGER_RTT_printf(0U, "app_test commands:\r\n");
-    (void)SEGGER_RTT_printf(0U, "  help                 this list\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  modbus_ao_test       start AoModbus only\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  cold_junction_ao_test start AoColdJunction only\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  channel_ao_test      start no channel (use ao start)\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "enter a test name, then type help or exit\r\n");
+    (void)SEGGER_RTT_WriteString(0U,
+                                 "app_test commands:\r\n"
+                                 "  help\r\n"
+                                 "  modbus_ao_test\r\n"
+                                 "  cold_junction_ao_test\r\n"
+                                 "  channel_ao_test\r\n");
 }
 
 static void exit_context(ao_test_menu_t* me)
@@ -32,15 +37,17 @@ static void exit_context(ao_test_menu_t* me)
     switch ( (app_test_ctx_t)me->context ) {
         case APP_TEST_CTX_MODBUS:
             modbus_ao_test_leave();
-            (void)SEGGER_RTT_printf(0U, "exit modbus_ao_test\r\n");
+            (void)SEGGER_RTT_printf(0U, "exit %s\r\n", context_name(APP_TEST_CTX_MODBUS));
             break;
         case APP_TEST_CTX_CJC:
             cold_junction_ao_test_leave();
-            (void)SEGGER_RTT_printf(0U, "exit cold_junction_ao_test\r\n");
+            (void)SEGGER_RTT_printf(0U, "exit %s\r\n",
+                                    context_name(APP_TEST_CTX_CJC));
             break;
         case APP_TEST_CTX_CHANNEL:
             channel_ao_test_leave();
-            (void)SEGGER_RTT_printf(0U, "exit channel_ao_test\r\n");
+            (void)SEGGER_RTT_printf(0U, "exit %s\r\n",
+                                    context_name(APP_TEST_CTX_CHANNEL));
             break;
         default:
             break;
@@ -54,18 +61,17 @@ static void enter_context(ao_test_menu_t* me, app_test_ctx_t ctx)
     switch ( ctx ) {
         case APP_TEST_CTX_MODBUS:
             modbus_ao_test_enter();
-            (void)SEGGER_RTT_printf(
-                0U, "enter modbus_ao_test (type help or exit)\r\n");
+            (void)SEGGER_RTT_printf(0U, "enter %s\r\n", context_name(APP_TEST_CTX_MODBUS));
             break;
         case APP_TEST_CTX_CJC:
             cold_junction_ao_test_enter();
-            (void)SEGGER_RTT_printf(
-                0U, "enter cold_junction_ao_test (type help or exit)\r\n");
+            (void)SEGGER_RTT_printf(0U, "enter %s\r\n",
+                                    context_name(APP_TEST_CTX_CJC));
             break;
         case APP_TEST_CTX_CHANNEL:
             channel_ao_test_enter();
-            (void)SEGGER_RTT_printf(
-                0U, "enter channel_ao_test (type help or exit)\r\n");
+            (void)SEGGER_RTT_printf(0U, "enter %s\r\n",
+                                    context_name(APP_TEST_CTX_CHANNEL));
             break;
         default:
             break;

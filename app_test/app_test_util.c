@@ -153,13 +153,12 @@ uint8_t app_test_float_parse(char const* text, float* value)
 
 void app_test_error_print(void)
 {
-    (void)SEGGER_RTT_printf(0U, "bad arguments (type help)\r\n");
+    (void)SEGGER_RTT_WriteString(0U, "bad args (help)\r\n");
 }
 
 void app_test_unknown_print(char const* command)
 {
-    (void)SEGGER_RTT_printf(0U, "unknown command: %s (type help)\r\n",
-                            command);
+    (void)SEGGER_RTT_printf(0U, "unknown: %s\r\n", command);
 }
 
 void app_test_fixed3_print(float value)

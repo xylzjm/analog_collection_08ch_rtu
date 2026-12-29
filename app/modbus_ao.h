@@ -26,15 +26,18 @@ extern "C" {
  *  RTC 内写入）。 */
 typedef struct {
     ch_config_t cfg[BOARD_CHANNEL_COUNT]; /**< 每通道最近一次已固化配置。 */
-    uint8_t cfg_ok[BOARD_CHANNEL_COUNT];  /**< cfg[ch] 已固化且可用。 */
-    uint8_t applied[BOARD_CHANNEL_COUNT]; /**< 通道已接受 cfg[ch]（CFG_APPLIED_SIG）。 */
+    ch_cal_t cal[BOARD_CHANNEL_COUNT];    /**< 每通道最近一次已固化工厂系数。 */
+    uint8_t cfg_ok_mask;                  /**< bit ch=1：cfg[ch] 已固化且可用。 */
+    uint8_t cal_ok_mask;                  /**< bit ch=1：cal[ch] 已固化且可用。 */
+    uint8_t applied_mask;                 /**< bit ch=1：通道已接受 cfg[ch]（CFG_APPLIED_SIG）。 */
     uint16_t addr;                        /**< 已固化地址基址；线上地址另含注入的上电采样拨码码。 */
     uint8_t addr_ok;                      /**< addr 基址已固化且可用。 */
 } modbus_ao_config_image_t;
 
 /** @brief 遥测区镜像：馈送输入寄存器的最近遥测。 */
 typedef struct {
-    float value[BOARD_CHANNEL_COUNT];     /**< 最近测量值；通道故障时为规范 NaN。 */
+    float value[BOARD_CHANNEL_COUNT];     /**< 最近工程值；通道故障时为规范 NaN。 */
+    float frontend[BOARD_CHANNEL_COUNT];  /**< 未校准前端物理量 M；通道故障时为规范 NaN。 */
     uint16_t status[BOARD_CHANNEL_COUNT]; /**< 通道状态码（ch_status_t）。 */
     float cjc_temp;                       /**< 最近冷端温度。 */
     uint8_t cjc_valid;                    /**< 故障字 b0 来源。 */
@@ -55,13 +58,16 @@ typedef struct {
 
 /** @brief AoModbus 活动对象：协议路由、镜像与持久化。 */
 typedef struct {
-    QActive super;                         /**< 活动对象基类。 */
-    modbus_slave_t* slave;                 /**< 从站核心；在构造函数中构建。 */
-    uint8_t dip_code;                      /**< 上电采样锁存的地址拨码码（0..7，采样失败为 0）。 */
-    modbus_ao_config_image_t config;       /**< 配置区镜像。 */
-    modbus_ao_telemetry_image_t telemetry; /**< 遥测区镜像。 */
-    modbus_ao_store_t store;               /**< 持久化结果状态。 */
-    modbus_ao_diag_t diag;                 /**< 诊断。 */
+    QActive super;                            /**< 活动对象基类。 */
+    modbus_slave_t* slave;                    /**< 从站核心；在构造函数中构建。 */
+    uint8_t dip_code;                         /**< 上电采样锁存的地址拨码码（0..7，采样失败为 0）。 */
+    uint8_t cal_unlocked;                     /**< 校准解锁状态；仅 RAM，复位自动锁定。 */
+    uint8_t unlock_step;                      /**< 校准解锁魔数序列进度，0 或 1。 */
+    modbus_ao_config_image_t config;          /**< 配置区镜像。 */
+    ch_cal_t active_cal[BOARD_CHANNEL_COUNT]; /**< 本次启动生效的工厂系数；CONFIG_SET 唯一来源。 */
+    modbus_ao_telemetry_image_t telemetry;    /**< 遥测区镜像。 */
+    modbus_ao_store_t store;                  /**< 持久化结果状态。 */
+    modbus_ao_diag_t diag;                    /**< 诊断。 */
 } modbus_ao_t;
 
 /**
@@ -82,6 +88,17 @@ void modbus_ao_ctor(modbus_ao_t* me,
                     modbus_slave_t* slave,
                     const modbus_slave_config_t* slave_cfg,
                     uint8_t dip_code);
+
+#ifdef APP_TEST
+/**
+ * @brief 取得板上测试使用的校准解锁魔数。
+ *
+ * @param step 序列步骤，0 为第一魔数，1 为第二魔数。
+ * @return 对应魔数；未知步骤返回 0。
+ * @note 仅测试固件暴露，实际解锁仍必须通过寄存器 129 的单寄存器写完成。
+ */
+uint16_t modbus_ao_cal_unlock_word(uint8_t step);
+#endif
 
 #ifdef __cplusplus
 }

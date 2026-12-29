@@ -10,7 +10,9 @@
 #include "SEGGER_RTT.h"
 
 #include "app_test_trace.h"
+#include "channel_cal.h"
 #include "dip_switch_board.h"
+#include "float_util.h"
 #include "modbus_ao.h"
 #include "modbus_slave.h"
 #include "modbus_slave_board.h"
@@ -33,8 +35,15 @@ static void wt_check(uint8_t ok, char const* what)
     ++wt_checks;
     if ( ok == 0U ) {
         ++wt_failures;
-        (void)SEGGER_RTT_printf(0U, "  fail: %s\r\n", what);
+        (void)SEGGER_RTT_printf(0U, "F%u:%s\r\n", (unsigned)wt_checks, what);
     }
+}
+
+static void wt_report(char const* name)
+{
+    (void)SEGGER_RTT_printf(0U, "%s: %u checks,%u failures %s\r\n", name,
+                            (unsigned)wt_checks, (unsigned)wt_failures,
+                            (wt_failures == 0U) ? "PASS" : "FAIL");
 }
 
 static modbus_slave_exception_t read_regs(uint16_t start,
@@ -57,6 +66,52 @@ static modbus_slave_exception_t write_regs(uint16_t start,
     cb = &modbus_slave_board_get()->callbacks;
     return cb->holding_registers(cb->ctx, start, count, bytes,
                                  MODBUS_SLAVE_REG_WRITE);
+}
+
+static modbus_slave_exception_t read_input_regs(uint16_t start,
+                                                uint16_t count,
+                                                uint8_t* bytes)
+{
+    const modbus_slave_callbacks_t* cb;
+
+    cb = &modbus_slave_board_get()->callbacks;
+    return cb->input_registers(cb->ctx, start, count, bytes,
+                               MODBUS_SLAVE_REG_READ);
+}
+
+static modbus_slave_exception_t read_unlock_state(uint16_t* word)
+{
+    uint8_t bytes[2];
+    modbus_slave_exception_t ex;
+
+    ex    = read_regs(REG_MAP_UNLOCK_BASE, 1U, bytes);
+    *word = (ex == MODBUS_SLAVE_EX_NONE) ? modbus_slave_get_u16(bytes) : 0U;
+    return ex;
+}
+
+static modbus_slave_exception_t write_unlock_word(uint16_t word)
+{
+    uint8_t bytes[2];
+
+    modbus_slave_put_u16(bytes, word);
+    return write_regs(REG_MAP_UNLOCK_BASE, 1U, bytes);
+}
+
+static void unlock_sequence(modbus_slave_exception_t* first,
+                            modbus_slave_exception_t* second)
+{
+    *first  = write_unlock_word(modbus_ao_cal_unlock_word(0U));
+    *second = write_unlock_word(modbus_ao_cal_unlock_word(1U));
+}
+
+static uint8_t read_matches(uint16_t start,
+                            uint16_t count,
+                            const uint8_t* expected)
+{
+    uint8_t bytes[REG_MAP_CH_CAL_LEN * 2U];
+
+    return (read_regs(start, count, bytes) == MODBUS_SLAVE_EX_NONE)
+           && (memcmp(bytes, expected, 2U * count) == 0);
 }
 
 static void make_block(uint8_t type,
@@ -152,25 +207,20 @@ static void writetest_exec(void)
     wt_checks   = 0U;
     wt_failures = 0U;
     orig_cfg    = modbus.config.cfg[0];
-    orig_ok     = modbus.config.cfg_ok[0];
+    orig_ok     = ((modbus.config.cfg_ok_mask & 1U) != 0U) ? 1U : 0U;
 
     if ( modbus.store.db_ok == 0U ) {
-        (void)SEGGER_RTT_printf(0U, "writetest: database not ready\r\n");
+        (void)SEGGER_RTT_printf(0U, "writetest: no db\r\n");
         return;
     }
 
-    (void)SEGGER_RTT_printf(0U, "modbus writetest start\r\n");
+    (void)SEGGER_RTT_WriteString(0U, "writetest start\r\n");
 
     /* 1. 合法基线写入并读回。 */
     make_block((uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_K, 9U, 0.0f, 0.0f,
                0.5f, 2.0f, baseline);
-    wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, baseline)
-                 == MODBUS_SLAVE_EX_NONE,
-             "baseline write returns EX 00");
-    wt_check((read_regs(0U, REG_MAP_CH_CFG_LEN, buf)
-              == MODBUS_SLAVE_EX_NONE)
-                 && (memcmp(buf, baseline, sizeof(baseline)) == 0),
-             "baseline readback matches");
+    wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, baseline) == MODBUS_SLAVE_EX_NONE, "cfg w");
+    wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, baseline), "cfg r");
 
     /* 2. NaN / +Inf / -Inf 在四个校准字段上全部被 EX 03 拒绝。 */
     for ( fi = 0U; fi < 4U; ++fi ) {
@@ -180,84 +230,222 @@ static void writetest_exec(void)
             modbus_slave_put_u16(&buf[2U * bad_regs[fi] + 2U], bad_lo[vi]);
             wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, buf)
                          == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
-                     "NaN/Inf rejected with EX 03");
+                     "float03");
         }
     }
-    wt_check((read_regs(0U, REG_MAP_CH_CFG_LEN, buf)
-              == MODBUS_SLAVE_EX_NONE)
-                 && (memcmp(buf, baseline, sizeof(baseline)) == 0),
-             "rejected float writes leave config unchanged");
+    wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, baseline), "float keep");
 
     modbus_slave_put_u16(one, 13U);
-    wt_check(write_regs(1U, 1U, one) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
-             "rate code 13 rejected with EX 03");
+    wt_check(write_regs(1U, 1U, one) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE, "rate03");
 
     /* 3. 跨块/跨段写入回 EX 02，且镜像不变。 */
     memset(buf, 0, sizeof(buf));
     wt_check(write_regs(REG_MAP_CH_CFG_LEN, 1U, buf)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "write into block gap returns EX 02");
+             "gap02");
     wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN + 1U, buf)
                  == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
-             "write across ch0 block boundary returns EX 02");
-    wt_check(read_regs(0U, REG_MAP_CH_CFG_LEN, buf) == MODBUS_SLAVE_EX_NONE,
-             "post-EX02 read succeeds");
-    wt_check(memcmp(buf, baseline, sizeof(baseline)) == 0,
-             "post-EX02 readback unchanged");
+             "cross02");
+    wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, baseline), "02 keep");
 
     /* 4. 单寄存器读-改-写只改目标字段。 */
     modbus_slave_put_u16(one, 2U);
-    wt_check(write_regs(1U, 1U, one) == MODBUS_SLAVE_EX_NONE,
-             "single-register rate write returns EX 00");
+    wt_check(write_regs(1U, 1U, one) == MODBUS_SLAVE_EX_NONE, "rate w");
     memcpy(expected, baseline, sizeof(expected));
     modbus_slave_put_u16(&expected[2U], 2U);
-    wt_check((read_regs(0U, REG_MAP_CH_CFG_LEN, buf)
-              == MODBUS_SLAVE_EX_NONE)
-                 && (memcmp(buf, expected, sizeof(expected)) == 0),
-             "single-register write changes only target register");
+    wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, expected), "rate r");
     wt_check((modbus.config.cfg[0].type == (uint8_t)CH_TYPE_TC)
                  && (modbus.config.cfg[0].tc_type == (uint8_t)CH_TC_TYPE_K)
                  && (modbus.config.cfg[0].rate_code == 2U)
                  && (modbus.config.cfg[0].offset == 0.5f)
                  && (modbus.config.cfg[0].gain == 2.0f),
-             "RMW preserves other config fields");
+             "cfg keep");
 
     modbus_slave_put_u16(one, 8U);
-    wt_check(write_regs(0U, 1U, one) == MODBUS_SLAVE_EX_NONE,
-             "single-register type write returns EX 00");
+    wt_check(write_regs(0U, 1U, one) == MODBUS_SLAVE_EX_NONE, "type w");
     modbus_slave_put_u16(&expected[0U], 8U);
-    wt_check((read_regs(0U, REG_MAP_CH_CFG_LEN, buf)
-              == MODBUS_SLAVE_EX_NONE)
-                 && (memcmp(buf, expected, sizeof(expected)) == 0),
-             "type write changes only composite type register");
+    wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, expected), "type r");
     wt_check((modbus.config.cfg[0].type == (uint8_t)CH_TYPE_PT100)
                  && (modbus.config.cfg[0].tc_type == CH_TC_TYPE_NONE)
                  && (modbus.config.cfg[0].rate_code == 2U)
                  && (modbus.config.cfg[0].offset == 0.5f)
                  && (modbus.config.cfg[0].gain == 2.0f),
-             "type change normalizes tc_type only");
+             "type norm");
 
     /* 5. 恢复测试前的现场配置（无效时写回出厂默认）。 */
     if ( orig_ok != 0U ) {
         reg_map_ch_encode(&orig_cfg, expected);
-        wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, expected)
-                     == MODBUS_SLAVE_EX_NONE,
-                 "restore original ch0 config");
+        wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, expected) == MODBUS_SLAVE_EX_NONE, "restore");
     } else {
         make_block((uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_K, 2U, 0.0f, 0.0f,
                    0.0f, 1.0f, expected);
-        wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, expected)
-                     == MODBUS_SLAVE_EX_NONE,
-                 "restore factory default ch0 config");
+        wt_check(write_regs(0U, REG_MAP_CH_CFG_LEN, expected) == MODBUS_SLAVE_EX_NONE, "default");
     }
-    wt_check((read_regs(0U, REG_MAP_CH_CFG_LEN, buf)
-              == MODBUS_SLAVE_EX_NONE)
-                 && (memcmp(buf, expected, sizeof(expected)) == 0),
-             "restore readback matches");
+    wt_check(read_matches(0U, REG_MAP_CH_CFG_LEN, expected), "restore r");
 
-    (void)SEGGER_RTT_printf(0U, "writetest: %u checks, %u failures: %s\r\n",
-                            (unsigned)wt_checks, (unsigned)wt_failures,
-                            (wt_failures == 0U) ? "PASS" : "FAIL");
+    wt_report("writetest");
+}
+
+static void dump_cal(uint8_t ch)
+{
+    uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
+    ch_cal_t cal;
+    uint8_t slot;
+    modbus_slave_exception_t ex;
+
+    ex = read_regs(REG_MAP_CH_CAL_BASE(ch), REG_MAP_CH_CAL_LEN, block);
+    if ( ex != MODBUS_SLAVE_EX_NONE ) {
+        (void)SEGGER_RTT_printf(0U, "ch%u cal: EX=%u\r\n", (unsigned)ch, (unsigned)ex);
+        return;
+    }
+    reg_map_cal_decode(block, &cal);
+    for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
+        (void)SEGGER_RTT_printf(0U, "ch%u cal%u k=", (unsigned)ch, (unsigned)slot);
+        app_test_fixed3_print(cal.k[slot]);
+        (void)SEGGER_RTT_printf(0U, " b=");
+        app_test_fixed3_print(cal.b[slot]);
+        (void)SEGGER_RTT_printf(0U, "\r\n");
+    }
+}
+
+static void frontend_channel(uint8_t ch)
+{
+    uint8_t bytes[REG_MAP_FRONTEND_CH_LEN * 2U];
+    uint16_t hi;
+    uint16_t lo;
+    uint32_t bits;
+    float value;
+    modbus_slave_exception_t ex;
+
+    ex = read_input_regs(REG_MAP_CH_FRONTEND_BASE(ch), REG_MAP_FRONTEND_CH_LEN, bytes);
+    if ( ex != MODBUS_SLAVE_EX_NONE ) {
+        (void)SEGGER_RTT_printf(0U, "ch%u frontend: EX=%u\r\n",
+                                (unsigned)ch, (unsigned)ex);
+        return;
+    }
+    hi   = modbus_slave_get_u16(&bytes[0]);
+    lo   = modbus_slave_get_u16(&bytes[2]);
+    bits = ((uint32_t)hi << 16) | (uint32_t)lo;
+    memcpy(&value, &bits, sizeof(value));
+    (void)SEGGER_RTT_printf(0U, "ch%u frontend: M=", (unsigned)ch);
+    app_test_fixed3_print(value);
+    (void)SEGGER_RTT_printf(0U, " bits=0x%04X%04X\r\n", (unsigned)hi, (unsigned)lo);
+}
+
+static void caltest_exec(void)
+{
+    ch_cal_t orig;
+    ch_cal_t active_orig;
+    ch_cal_t cand;
+    uint8_t orig_block[REG_MAP_CH_CAL_LEN * 2U];
+    uint8_t cand_block[REG_MAP_CH_CAL_LEN * 2U];
+    uint8_t bytes[REG_MAP_CH_CAL_LEN * 2U];
+    uint8_t front_bytes[4];
+    uint8_t slot;
+    uint8_t orig_applied;
+    uint16_t word;
+    uint32_t frontend_bits;
+    modbus_slave_exception_t first;
+    modbus_slave_exception_t second;
+    static const float test_b[CH_CAL_SLOT_COUNT] = {0.125f, 0.25f, 0.375f, 0.5f};
+
+    wt_checks    = 0U;
+    wt_failures  = 0U;
+    orig         = modbus.config.cal[0];
+    active_orig  = modbus.active_cal[0];
+    orig_applied = modbus.config.applied_mask & 1U;
+    reg_map_cal_encode(&orig, orig_block);
+    if ( modbus.store.db_ok == 0U ) {
+        (void)SEGGER_RTT_printf(0U, "caltest: no db\r\n");
+        return;
+    }
+    first = read_unlock_state(&word);
+    if ( (first != MODBUS_SLAVE_EX_NONE) || (word != 0U) ) {
+        (void)SEGGER_RTT_WriteString(0U, "caltest: locked entry needed\r\n");
+        return;
+    }
+
+    (void)SEGGER_RTT_WriteString(0U, "caltest start\r\n");
+    wt_check(read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE && word == 0U, "129=0");
+    wt_check(read_regs(REG_MAP_CAL_BASE, 4U, bytes) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "cal02r");
+    wt_check(read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "M02r");
+    wt_check(write_regs(REG_MAP_CAL_BASE, 4U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "cal02w");
+    wt_check(write_regs(REG_MAP_UNLOCK_BASE, 2U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "12902w");
+
+    wt_check(write_unlock_word(modbus_ao_cal_unlock_word(0U)) == MODBUS_SLAVE_EX_NONE, "unlock 0");
+    (void)read_unlock_state(&word);
+    wt_check(word == 0U, "step0");
+    wt_check(write_unlock_word(0x1234U) == MODBUS_SLAVE_EX_NONE, "wrong 00");
+    (void)read_unlock_state(&word);
+    wt_check(word == 0U, "reset");
+    (void)write_unlock_word(modbus_ao_cal_unlock_word(1U));
+    (void)read_unlock_state(&word);
+    wt_check(word == 0U, "step1");
+    unlock_sequence(&first, &second);
+    wt_check((first == MODBUS_SLAVE_EX_NONE) && (second == MODBUS_SLAVE_EX_NONE), "unlock 00");
+    wt_check((read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U), "129=1");
+    memcpy(&frontend_bits, &modbus.telemetry.frontend[0], sizeof(frontend_bits));
+    wt_check((read_input_regs(REG_MAP_FRONTEND_BASE, 2U, front_bytes)
+              == MODBUS_SLAVE_EX_NONE)
+                 && (modbus_slave_get_u16(&front_bytes[0]) == (uint16_t)(frontend_bits >> 16))
+                 && (modbus_slave_get_u16(&front_bytes[2]) == (uint16_t)(frontend_bits & 0xFFFFU)),
+             "M read");
+
+    for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
+        uint16_t addr = (uint16_t)(REG_MAP_CAL_BASE + REG_MAP_CAL_SLOT_LEN * slot);
+
+        cand         = orig;
+        cand.k[slot] = 1.25f;
+        cand.b[slot] = test_b[slot];
+        reg_map_cal_encode(&cand, cand_block);
+        wt_check(write_regs(addr, 4U, &cand_block[8U * slot]) == MODBUS_SLAVE_EX_NONE, "slot w");
+        wt_check(read_matches(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, cand_block), "slot r");
+        wt_check((modbus.store.commit_failed == 0U)
+                     && ((modbus.config.cal_ok_mask & 1U) != 0U),
+                 "fault0");
+        wt_check((modbus.config.applied_mask & 1U) == orig_applied, "applied");
+        wt_check(write_regs(addr, 4U, &orig_block[8U * slot]) == MODBUS_SLAVE_EX_NONE, "restore");
+        wt_check(read_matches(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block), "orig r");
+    }
+    wt_check(memcmp(&modbus.active_cal[0], &active_orig, sizeof(active_orig)) == 0,
+             "active keep");
+
+    cand      = orig;
+    cand.k[0] = 0.49f;
+    reg_map_cal_encode(&cand, cand_block);
+    wt_check(write_regs(REG_MAP_CAL_BASE, 4U, cand_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
+             "k03");
+    cand      = orig;
+    cand.b[0] = CH_CAL_TC_B_LIMIT_MV + 0.01f;
+    reg_map_cal_encode(&cand, cand_block);
+    wt_check(write_regs(REG_MAP_CAL_BASE, 4U, cand_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
+             "b03");
+    cand      = orig;
+    cand.k[0] = ch_measure_nan();
+    reg_map_cal_encode(&cand, cand_block);
+    wt_check(write_regs(REG_MAP_CAL_BASE, 4U, cand_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
+             "nan03");
+    wt_check(write_regs(REG_MAP_CAL_BASE, 1U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
+             "count1");
+    wt_check(write_regs(REG_MAP_CAL_BASE + 1U, 4U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
+             "align03");
+    wt_check(write_regs(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
+             "whole03");
+    wt_check(write_regs(REG_MAP_CAL_BASE + REG_MAP_CH_CAL_LEN - 2U, 4U, orig_block)
+                 == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "cross02");
+    wt_check(write_regs(REG_MAP_UNLOCK_BASE, 2U, orig_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS,
+             "12902w");
+    (void)write_unlock_word(0x1234U);
+    wt_check((read_unlock_state(&word) == MODBUS_SLAVE_EX_NONE) && (word == 1U), "u keep");
+    wt_check(read_matches(REG_MAP_CAL_BASE, REG_MAP_CH_CAL_LEN, orig_block), "cal keep");
+    wt_report("caltest");
 }
 
 static void event_exec(char* tok[], uint8_t argc)
@@ -265,6 +453,7 @@ static void event_exec(char* tok[], uint8_t argc)
     uint32_t ch;
     uint32_t value;
     float temp;
+    float frontend;
     uint32_t valid;
     uint32_t applied;
 
@@ -287,18 +476,23 @@ static void event_exec(char* tok[], uint8_t argc)
     if ( app_test_str_eq(tok[0], "measure") != 0U ) {
         measure_evt_t* evt;
 
-        if ( (argc != 4U) || (app_test_u32_parse(tok[1], &ch) == 0U)
+        frontend = 0.0f;
+        if ( ((argc != 4U) && (argc != 5U))
+             || (app_test_u32_parse(tok[1], &ch) == 0U)
              || (ch >= BOARD_CHANNEL_COUNT)
              || (app_test_float_parse(tok[2], &temp) == 0U)
              || (app_test_u32_parse(tok[3], &value) == 0U)
-             || (value > (uint32_t)CH_STATUS_OUT_OF_RANGE) ) {
+             || (value > (uint32_t)CH_STATUS_OUT_OF_RANGE)
+             || ((argc == 5U) && (app_test_float_parse(tok[4], &frontend) == 0U)) ) {
             app_test_error_print();
             return;
         }
-        evt         = Q_NEW(measure_evt_t, MEASURE_SIG);
-        evt->ch     = (uint8_t)ch;
-        evt->value  = temp;
-        evt->status = (uint16_t)value;
+        evt           = Q_NEW(measure_evt_t, MEASURE_SIG);
+        evt->ch       = (uint8_t)ch;
+        evt->value    = temp;
+        evt->frontend = frontend;
+        evt->status   = (uint16_t)value;
+        /* 保留原始故障载荷注入；生产 AoChannel 负责非 OK 规范 NaN。 */
         QACTIVE_PUBLISH(&evt->super, (void*)0);
         return;
     }
@@ -335,6 +529,53 @@ static void event_exec(char* tok[], uint8_t argc)
     app_test_unknown_print(tok[0]);
 }
 
+static void unlock_exec(uint8_t argc)
+{
+    uint16_t word;
+    modbus_slave_exception_t first;
+    modbus_slave_exception_t second;
+    modbus_slave_exception_t state_ex;
+
+    if ( argc != 1U ) {
+        app_test_error_print();
+        return;
+    }
+    unlock_sequence(&first, &second);
+    state_ex = read_unlock_state(&word);
+    (void)SEGGER_RTT_printf(0U, "unlock: write EX=%u,%u read EX=%u state=%u\r\n",
+                            (unsigned)first, (unsigned)second,
+                            (unsigned)state_ex, (unsigned)word);
+}
+
+static void calwrite_exec(char* tok[], uint8_t argc)
+{
+    uint32_t ch;
+    uint32_t slot;
+    float k;
+    float b;
+    ch_cal_t cand;
+    uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
+    modbus_slave_exception_t ex;
+
+    if ( (argc != 5U)
+         || (app_test_u32_parse(tok[1], &ch) == 0U)
+         || (ch >= BOARD_CHANNEL_COUNT)
+         || (app_test_u32_parse(tok[2], &slot) == 0U)
+         || (slot >= CH_CAL_SLOT_COUNT)
+         || (app_test_float_parse(tok[3], &k) == 0U)
+         || (app_test_float_parse(tok[4], &b) == 0U) ) {
+        app_test_error_print();
+        return;
+    }
+    cand         = modbus.config.cal[ch];
+    cand.k[slot] = k;
+    cand.b[slot] = b;
+    reg_map_cal_encode(&cand, block);
+    ex = write_regs((uint16_t)(REG_MAP_CH_CAL_BASE(ch) + REG_MAP_CAL_SLOT_LEN * slot),
+                    REG_MAP_CAL_SLOT_LEN, &block[8U * slot]);
+    (void)SEGGER_RTT_printf(0U, "calwrite: EX=%u\r\n", (unsigned)ex);
+}
+
 static void status_exec(char* tok[], uint8_t argc)
 {
     const modbus_slave_callbacks_t* cb;
@@ -356,9 +597,10 @@ static void status_exec(char* tok[], uint8_t argc)
     current_addr = modbus_slave_get_address(modbus.slave);
     (void)SEGGER_RTT_printf(
         0U,
-        "modbus: db_ok=%u commit_failed=%u addr_base=%u addr=%u "
+        "modbus: db_ok=%u commit_failed=%u unlock=%u cal_ok=0x%02X addr_base=%u addr=%u "
         "addr_ok=%u fault=0x%04X\r\n",
         (unsigned)modbus.store.db_ok, (unsigned)modbus.store.commit_failed,
+        (unsigned)modbus.cal_unlocked, (unsigned)modbus.config.cal_ok_mask,
         (unsigned)modbus.config.addr, (unsigned)current_addr,
         (unsigned)modbus.config.addr_ok, (unsigned)fault);
     (void)tok;
@@ -366,28 +608,16 @@ static void status_exec(char* tok[], uint8_t argc)
 
 void modbus_ao_test_help(void)
 {
-    (void)SEGGER_RTT_printf(0U, "modbus_ao_test: AoModbus isolation\r\n");
-    (void)SEGGER_RTT_printf(0U, "  help                  this list\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  exit | back           stop AO and return\r\n");
-    (void)SEGGER_RTT_printf(0U, "  frame                 post FRAME_SIG\r\n");
-    (void)SEGGER_RTT_printf(0U, "  txdone                post TX_DONE_SIG\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  txtimeout             post TX_TIMEOUT_SIG\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  measure <ch> <val> <status>  publish MEASURE_SIG\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  cjc <temp_c> <valid>  publish CJC_SIG\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  applied <ch> <0|1>    publish CFG_APPLIED_SIG\r\n");
-    (void)SEGGER_RTT_printf(0U,
-                            "  dump <ch>             read/print channel config\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  input <ch>            read/print channel input registers\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  status                print status, address base and online address\r\n");
-    (void)SEGGER_RTT_printf(
-        0U, "  writetest             config write/readback checks + restore\r\n");
+    (void)SEGGER_RTT_WriteString(0U,
+                                 "modbus_ao_test:\r\n"
+                                 "  help | exit | back\r\n"
+                                 "  frame | txdone | txtimeout\r\n"
+                                 "  measure <ch> <val> <status> [M]\r\n"
+                                 "  cjc <temp_c> <valid> | applied <ch> <0|1>\r\n"
+                                 "  dump <ch> | input <ch> | status\r\n"
+                                 "  writetest | caltest | unlock\r\n"
+                                 "  cal <ch> | frontend <ch>\r\n"
+                                 "  calwrite <ch> <slot> <k> <b>\r\n");
 }
 
 void modbus_ao_test_exec(char* tok[], uint8_t argc)
@@ -412,7 +642,9 @@ void modbus_ao_test_exec(char* tok[], uint8_t argc)
         dump_channel((uint8_t)ch);
         return;
     }
-    if ( app_test_str_eq(tok[0], "input") != 0U ) {
+    if ( (app_test_str_eq(tok[0], "input") != 0U)
+         || (app_test_str_eq(tok[0], "frontend") != 0U)
+         || (app_test_str_eq(tok[0], "cal") != 0U) ) {
         uint32_t ch;
 
         if ( (argc != 2U) || (app_test_u32_parse(tok[1], &ch) == 0U)
@@ -420,7 +652,29 @@ void modbus_ao_test_exec(char* tok[], uint8_t argc)
             app_test_error_print();
             return;
         }
-        input_channel((uint8_t)ch);
+        if ( app_test_str_eq(tok[0], "input") != 0U ) {
+            input_channel((uint8_t)ch);
+        } else if ( app_test_str_eq(tok[0], "frontend") != 0U ) {
+            frontend_channel((uint8_t)ch);
+        } else {
+            dump_cal((uint8_t)ch);
+        }
+        return;
+    }
+    if ( app_test_str_eq(tok[0], "unlock") != 0U ) {
+        unlock_exec(argc);
+        return;
+    }
+    if ( app_test_str_eq(tok[0], "calwrite") != 0U ) {
+        calwrite_exec(tok, argc);
+        return;
+    }
+    if ( app_test_str_eq(tok[0], "caltest") != 0U ) {
+        if ( argc != 1U ) {
+            app_test_error_print();
+            return;
+        }
+        caltest_exec();
         return;
     }
     if ( app_test_str_eq(tok[0], "status") != 0U ) {

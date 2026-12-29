@@ -49,6 +49,9 @@ static QSubscrList subscrSto[MAX_SIG];
 static QF_MPOOL_EL(measure_evt_t) pool_a[APP_POOL_A_BLOCK_NUM];
 static QF_MPOOL_EL(config_set_evt_t) pool_b[APP_POOL_B_BLOCK_NUM];
 
+Q_ASSERT_STATIC(sizeof(pool_a[0]) == sizeof(measure_evt_t));
+Q_ASSERT_STATIC(sizeof(pool_b[0]) == sizeof(config_set_evt_t));
+
 int main(void)
 {
     log_init();

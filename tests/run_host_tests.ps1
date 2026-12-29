@@ -35,6 +35,7 @@ $common = @('-std=c99', '-Wall', '-Wextra', '-Wno-unused-parameter')
 # 包含路径覆盖保留测试直接或间接包含的固件与库头文件。
 $inc = @(
     '-Iapp',
+    '-Iutils',
     '-Iboard/inc',
     '-Iboard/ports/qp',
     '-I../middleware/qp/qpc/include',
@@ -64,6 +65,13 @@ $tests = @(
         Suite = 'fast'
         Sources = @('tests/test_analog_input_convert.c',
                     '../library/interface/analog_input/analog_input_math.c')
+        Extra = @()
+    },
+    @{
+        Name = 'test_channel_cal'
+        Suite = 'fast'
+        Sources = @('tests/test_channel_cal.c',
+                    'app/channel_cal.c')
         Extra = @()
     },
     @{

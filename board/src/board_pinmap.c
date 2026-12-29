@@ -8,7 +8,8 @@
 #define PIN_BIND(port, pin_num) \
     {GPIO##port, GPIO_PINS_##pin_num, "P" #port #pin_num}
 
-#if BOARD_HW_REV == 1U
+/* 旧板硬件已停用，以下引脚定义仅保留供参考。 */
+#if 0
 static const board_pin_binding_t com_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(A, 4),
     PIN_BIND(B, 12),
@@ -65,7 +66,9 @@ static const board_pin_binding_t ncs_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(F, 0),
 #endif
 };
-#else /* BOARD_HW_REV == 2U */
+#endif
+
+/** @brief 固定使用新板的 COM 引脚绑定。 */
 static const board_pin_binding_t com_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(B, 3),
     PIN_BIND(C, 15),
@@ -85,6 +88,7 @@ static const board_pin_binding_t com_bindings[BOARD_CHANNEL_COUNT] = {
 #endif
 };
 
+/** @brief 固定使用新板的 CV 引脚绑定。 */
 static const board_pin_binding_t cv_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(B, 5),
     PIN_BIND(F, 0),
@@ -104,6 +108,7 @@ static const board_pin_binding_t cv_bindings[BOARD_CHANNEL_COUNT] = {
 #endif
 };
 
+/** @brief 固定使用新板的 nCS 引脚绑定。 */
 static const board_pin_binding_t ncs_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(B, 6),
     PIN_BIND(C, 14),
@@ -122,9 +127,8 @@ static const board_pin_binding_t ncs_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(B, 4),
 #endif
 };
-#endif
 
-/** @brief 两版相同的地址拨码输入（PC13/PB8/PB7）。 */
+/** @brief 地址拨码输入（PC13/PB8/PB7）。 */
 static const board_pin_binding_t addr_switch_bindings[BOARD_ADDR_SWITCH_COUNT] = {
     PIN_BIND(C, 13),
     PIN_BIND(B, 8),

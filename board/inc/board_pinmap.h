@@ -23,7 +23,7 @@ typedef struct {
 /**
  * @brief 初始化板级专用 GPIO（时钟、COM/CV/nCS 与地址拨码输入）。
  *
- * 可反复调用；使能 GPIOA/B/C/F 时钟，将当前 BOARD_HW_REV 修订的 COM/CV
+ * 引脚固定使用新板映射；可反复调用，使能 GPIOA/B/C/F 时钟，将 COM/CV
  * 复位为低电平、nCS 置高电平并配置为推挽输出，地址拨码输入配置为无上下拉输入。
  */
 void board_pinmap_init(void);

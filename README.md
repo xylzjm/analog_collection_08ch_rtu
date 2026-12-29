@@ -16,15 +16,15 @@ board_test/             板上驱动层测试固件（RTT 命令树六用例，�
 app_test/               板上应用层逐 AO 隔离测试固件（手册见 app_test/README.md）
 ```
 
-- `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`，码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；遥测值即滤波后工程值）。
-- `tests/`：4 个宿主纯逻辑测试可执行，按 `-Suite fast|full` 分层（默认 `fast`；当前两层等价，均为日常门禁）：`test_reg_map`、`test_analog_input_convert`、`test_channel_filter`、`test_channel_filter_disabled`。只链接纯逻辑源码，不链接 QP/C，不含设备假件或 FlashDB 桩。`tests/run_host_tests.ps1` 编译并运行这些纯逻辑测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
+- `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`、工厂校准纯逻辑 `channel_cal.h/.c`（恒等/限幅/32 B `ch_cal_t`），码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；原有遥测值为滤波后工程值，另有未校准前端量 M）。
+- `tests/`：5 个宿主纯逻辑测试可执行，按 `-Suite fast|full` 分层（默认 `fast`；当前两层等价，均为日常门禁）：`test_reg_map`、`test_analog_input_convert`、`test_channel_cal`、`test_channel_filter`、`test_channel_filter_disabled`。只链接纯逻辑源码，不链接 QP/C，不含设备假件或 FlashDB 桩。`tests/run_host_tests.ps1` 编译并运行这些纯逻辑测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
 - 板上测试固件：`board_test/` 是驱动层 RTT 命令树固件（SPI/I2C/RS485/TMP75/SIG24131/模拟输入功能六个用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、不属于六个驱动用例），`app_test/` 是应用层逐 AO 隔离状态机测试固件（含 L2 状态轨迹）；各自的操作手册分别为 `board_test/README.md` 与 `app_test/README.md`。
-- EIDE 构建目标：`prod`（生产固件）、`board_test`、`app_test`，以及新板变体 `prod_rev2`、`board_test_rev2`、`app_test_rev2`（`BOARD_HW_REV=2`）；用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
+- EIDE 构建目标：`prod`（生产固件）、`board_test`、`app_test`；硬件固定使用新板引脚映射。用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
 - `board/`：时钟、外设、SysTick/NVIC 与板级设备对象，包括地址拨码的硬件适配；不初始化日志、不在 `board_init()` 内打开 FlashDB。
 - `board/ports/`：SEGGER RTT、EasyLogger、FlashDB/FAL、QP 的移植代码。
 - `board/vendor_wk/`：WorkBench 生成代码，保留其原始注释。
 
-应用层设计（活动对象划分、事件契约、容量与启动）见 `docs/qp-application-design.md`，每个活动对象的独立设计文档见 `docs/ao/`（`channel_ao.md` ×8 实例、`cold_junction_ao.md`、`modbus_ao.md`），纯寄存器映射见 `docs/component/reg_map.md`；本文只描述板级、驱动与移植。应用层已按设计实现（10 个活动对象 + 纯模块 `reg_map`、`channel_filter`；AoModbus 自含镜像、写事务与持久化），板上行为（时序、固化、断线码）尚待硬件验证。
+应用层设计（活动对象划分、事件契约、容量与启动）见 `docs/qp-application-design.md`，每个活动对象的独立设计文档见 `docs/ao/`（`channel_ao.md` ×8 实例、`cold_junction_ao.md`、`modbus_ao.md`），纯寄存器映射见 `docs/component/reg_map.md`，工厂校准纯逻辑见 `docs/component/channel_cal.md`；本文只描述板级、驱动与移植。应用层已按设计实现（10 个活动对象 + 纯模块 `reg_map`、`channel_cal`、`channel_filter`；AoModbus 自含镜像、写事务与持久化），板上行为（时序、固化、断线码、出厂校准）尚待硬件验证。
 
 ## 启动顺序
 
@@ -55,7 +55,7 @@ SysTick/NVIC 在 `QF_onStartup()` 配置（SysTick 1 ms、NVIC 优先级），�
 
 日志必须先于 `board_init()` 初始化，`board_init()` 内的 `elog_error()` 诊断信息才可见。
 
-参数存储的初始化不在 `board_init()` 内。`modbus_ao.c` 直接使用 FlashDB：构造期内 `fdb_kvdb_init()` 打开 `fdb_kvdb` 分区（FlashDB 在 `_fdb_init_ex` 内自行调用 `fal_init()`，无需显式调用；`QF_run()` 之前）。日志必须在 `fdb_kvdb_init()` 之前启动。持久化写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`）在目标板上覆盖；宿主纯逻辑测试不覆盖 FlashDB。
+参数存储的初始化不在 `board_init()` 内。`modbus_ao.c` 直接使用 FlashDB：构造期内 `fdb_kvdb_init()` 打开 `fdb_kvdb` 分区（FlashDB 在 `_fdb_init_ex` 内自行调用 `fal_init()`，无需显式调用；`QF_run()` 之前）。日志必须在 `fdb_kvdb_init()` 之前启动。持久化写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`/`caltest`）在目标板上覆盖；宿主纯逻辑测试不覆盖 FlashDB。
 
 ## 日志链路
 
@@ -87,6 +87,12 @@ elog_* / FDB_PRINT / printf
 - `FAL_PART_HAS_TABLE_CFG` 使用静态分区表和缓存，不依赖 malloc。
 - FAL 端口对读写擦做溢出安全的范围检查；擦除要求 offset 和 size 都按 1 KB 对齐。
 - 写操作逐字节调用 `flash_byte_program()` 并回读校验。
+- 参数库还保存 `cal/ch0..7` 出厂校准，每键直接保存 32 B `ch_cal_t`（4 槽 k/b，无头字段）。
+  cal 随 cfg/dev 加入默认参数表并预写 identity；缺键、CRC 坏键及可读损坏均回退恒等并清
+  `config.cal_ok_mask` 对应位（b2），成功重写置位。`config.cfg_ok_mask/cal_ok_mask` 的 bit ch=1
+  表示已固化且可用，加载失败清位。
+  现有 FlashDB 无法区分 CRC 坏键与真正缺键，二者同走不可查找路径但均置 b2，详见 `docs/ao/modbus_ao.md`。
+  原有 `cfg/ch0..7` 与 `dev/addr` 布局不变。
 - `FDB_DEBUG_ENABLE` 当前打开，发布构建可关闭以节省 ROM 和 RTT 流量。
 - FAL/FDB 日志走 `printf` / `elog_raw`，FAL 自带 ANSI 转义，RTT Viewer 中可能可见。
 
@@ -117,24 +123,24 @@ elog_* / FDB_PRINT / printf
   必须选默认输出高的型号（非 F 后缀），掉电/复位窗口自动保持不选中。
 - 板级通道数统一在 `board/inc/board_config.h` 定义（`BOARD_CHANNEL_COUNT`；SKU 变体在 `defineList` 中预定义它，取值 1..8，未定义则默认全部板位）；它是“已装配通道数”的唯一名字，板级与应用代码都直接使用它。
 
-### 硬件修订与引脚映射
+### 固定新板引脚映射
 
-- `BOARD_HW_REV`（`board/inc/board_config.h`，默认 `1U`）选择板级映射：`1`=旧板（REV1），`2`=新板（REV2）。EIDE 的 `prod`/`board_test`/`app_test` target 定义 `BOARD_HW_REV=1`，`prod_rev2`/`board_test_rev2`/`app_test_rev2` target 定义 `BOARD_HW_REV=2`。
-- `board_pinmap`（`board/inc/board_pinmap.h`、`board/src/board_pinmap.c`）定义 COM/CV/nCS 与地址拨码输入引脚绑定及对应标签字符串；`board_pinmap_init()` 在 `wk_gpio_config()` 后使能 GPIOA/B/C/F 时钟，将本修订 COM/CV 复位为低电平、nCS 置高电平（推挽输出、MODERATE、无上下拉），地址拨码输入配置为无上下拉输入。`board/vendor_wk/` 生成代码只保留 I2C_SDA/SCL 与 USART_DE 初始化，不再包含 COM/CV/nCS/SW_ADDR 引脚宏，也不再使能 GPIOB/C/F 时钟。
-- 两版引脚对照（通道号 0 基，格式 COM / CV / nCS）：
+- 硬件固定使用新板，全部 target 均编译同一组新板引脚。旧板硬件已停用，其 COM/CV/nCS 定义仅在 `board/src/board_pinmap.c` 的 `#if 0` 块中留档，不参与构建。
+- `board_pinmap`（`board/inc/board_pinmap.h`、`board/src/board_pinmap.c`）定义 COM/CV/nCS 与地址拨码输入引脚绑定及对应标签字符串；`board_pinmap_init()` 在 `wk_gpio_config()` 后使能 GPIOA/B/C/F 时钟，将新板 COM/CV 复位为低电平、nCS 置高电平（推挽输出、MODERATE、无上下拉），地址拨码输入配置为无上下拉输入。`board/vendor_wk/` 生成代码只保留 I2C_SDA/SCL 与 USART_DE 初始化，不再包含 COM/CV/nCS/SW_ADDR 引脚宏，也不再使能 GPIOB/C/F 时钟。
+- 新板引脚（通道号 0 基，格式 COM / CV / nCS）：
 
-| 通道 | REV1 (`BOARD_HW_REV=1`) | REV2 (`BOARD_HW_REV=2`) |
-| --- | --- | --- |
-| 0 | PA4 / PB1 / PB10 | PB3 / PB5 / PB6 |
-| 1 | PB12 / PB14 / PA8 | PC15 / PF0 / PC14 |
-| 2 | PF6 / PB4 / PB9 | PB11 / PF7 / PF6 |
-| 3 | PC15 / PC14 / PB2 | PA12 / PA8 / PB15 |
-| 4 | PA0 / PA3 / PB0 | PB14 / PB13 / PB12 |
-| 5 | PB15 / PA12 / PF7 | PB10 / PB2 / PB1 |
-| 6 | PB6 / PB5 / PB13 | PB0 / PA4 / PA3 |
-| 7 | PF1 / PB11 / PF0 | PF1 / PA15 / PB4 |
+| 通道 | COM / CV / nCS |
+| --- | --- |
+| 0 | PB3 / PB5 / PB6 |
+| 1 | PC15 / PF0 / PC14 |
+| 2 | PB11 / PF7 / PF6 |
+| 3 | PA12 / PA8 / PB15 |
+| 4 | PB14 / PB13 / PB12 |
+| 5 | PB10 / PB2 / PB1 |
+| 6 | PB0 / PA4 / PA3 |
+| 7 | PF1 / PA15 / PB4 |
 
-- 两版相同：I2C_SDA=PA1、I2C_SCL=PA2、USART_DE=PA11、USART_TX=PA9、USART_RX=PA10、SPI1 SCK/MISO/MOSI=PA5/PA6/PA7、地址拨码输入 PC13/PB8/PB7、SWD PA13/PA14。
+- 共用引脚：I2C_SDA=PA1、I2C_SCL=PA2、USART_DE=PA11、USART_TX=PA9、USART_RX=PA10、SPI1 SCK/MISO/MOSI=PA5/PA6/PA7、地址拨码输入 PC13/PB8/PB7、SWD PA13/PA14。
 
 ### 地址拨码
 
@@ -177,8 +183,13 @@ elog_* / FDB_PRINT / printf
 - 电压/电流前端衰减比 5:1。
 - TC / 4-20 mA / 0-10 V 参考选择内部 2.5 V 基准（`reference=SIG24131_REF_INTERNAL_2V5`，`internal_reference_enable=0` 保持 REF_EN 关闭、不驱动 REFP 节点）；PT100 采用 1650 Ω 参考电阻和 500 uA 激励电流。
 - 热电偶增益 32，4-20 mA 增益 2，0-10 V 增益 1，PT100 增益 8。
+- 测量换算链：滤波码值 → 未校准前端物理量 M（TC mV 不含冷端补偿、PT100 ohm、
+  4-20 mA mA、0-10 V V）→ `M' = M*k + b` 工厂校正 → 传感器/量程换算 → 用户 gain/offset。
+  现有 `analog_input_convert_*` 公共公式保持恒等工厂校准行为，板级电气常量仍是单一出处；
+  公共转换出口检查结果有限，线性跨度或用户 gain/offset 溢出返回 ERR_CONVERSION，由 AoChannel
+  发布状态 8 与规范 NaN。断线检测、configure 的原始码路径不受 k/b 影响。
 - 热电偶与 PT100 共用差分对 AIN5/AIN4；4-20 mA 与 0-10 V 使用 AIN0/AVSS。
-- CV/COM 电平按输入类型切换（实际引脚由 `board_pinmap` 按 `BOARD_HW_REV` 选择）：
+- CV/COM 电平按输入类型切换（实际引脚由 `board_pinmap` 固定为新板映射）：
   - PT100：COM=0，CV=0
   - 0-10 V：COM=1，CV=0
   - 4-20 mA：COM=1，CV=1
@@ -227,6 +238,14 @@ elog_* / FDB_PRINT / printf
   拨码非 0，升级后线上地址会整体偏移（例如基址 200、拨码 3，旧地址 200、新地址 203）；即使
   新地址合法也不会置 b2/b3。升级前需同步更新上位机地址配置，这与 `dev/addr` 旧值 241..247
   导致的加载失败不同。
+- 出厂两点校准仅用于生产焊接后/返修后的工位：寄存器 129 默认锁定，读 0/1，连续两个固定魔数的
+  单寄存器写序列解锁，复位自动锁定，无自动超时或显式重新锁定命令。保持寄存器 130..257 为
+  每通道四槽 k/b；输入寄存器 0..26 不变，27..42 为未校准 M。锁定状态触及维护区返回 EX 02。
+  系数写需解锁后 FC16 完整对齐 4 寄存器，保存并回读成功才更新维护镜像，不立即重配通道；
+  CONFIG_SET 固定携带本次启动 active cal，普通改配和同值重试不会使新系数提前生效，复位/重新上电
+  后才使用新值。故障字 b2 包含校准缺键、CRC 坏键及可读记录损坏；产品开发阶段不做旧存储
+  自动迁移或回填。
+  寄存器细节与升级说明见 `docs/manual/modbus_registers.md`。
 - 临界区使用 board 的可嵌套中断屏蔽，与 QP 的 QF 临界区共享同一个嵌套计数。
 
 ## QP 移植
@@ -255,9 +274,9 @@ elog_* / FDB_PRINT / printf
 ## 构建
 
 - IDE：EIDE
-- 构建目标：`prod`（生产固件）、`board_test`（驱动测试固件）、`app_test`（应用层逐 AO 隔离测试固件），以及对应的 `prod_rev2`/`board_test_rev2`/`app_test_rev2`（新板，`BOARD_HW_REV=2`）；用 EIDE 切换 target 后构建/烧录，不手改 `excludeList`
-- 编译器：ARMCLANG 6，C99；`prod`/`prod_rev2` 与 `board_test`/`board_test_rev2` 使用 `-O1`，`app_test`/`app_test_rev2` 使用 `-Oz`（EIDE `level-image-size`）；`-O0` 下完整 QP 运行时与 FlashDB KV 层会超出 60 KB Flash（实时 ROM/RAM 占用与余量以链接器输出为准，本文不再维护基线数字；纯逻辑语义由宿主 gcc 测试守护）
+- 构建目标：`prod`（生产固件）、`board_test`（驱动测试固件）、`app_test`（应用层逐 AO 隔离测试固件）；硬件固定使用新板映射，用 EIDE 切换 target 后构建/烧录，不手改 `excludeList`
+- 编译器：ARMCLANG 6，C99；`prod` 与 `board_test` 使用 `-O1`，`app_test` 使用 `-Oz`（EIDE `level-image-size`）；`-O0` 下完整 QP 运行时与 FlashDB KV 层会超出 60 KB Flash（实时 ROM/RAM 占用与余量以链接器输出为准，本文不再维护基线数字；纯逻辑语义由宿主 gcc 测试守护）
 - 运行库：microlib
-- 调试构建定义：`AT32F421C8T7`；`BOARD_HW_REV` 按 target 选择引脚映射（旧板 1，`*_rev2` 为 2）
+- 调试构建定义：`AT32F421C8T7`（`app_test` 另定义 `APP_TEST`）；板级代码固定使用新板引脚映射
 - include 顺序要求：`board/ports/easylogger` 必须早于 `../middleware/EasyLogger/easylogger/inc`
-- 参数分区使用 Flash 尾部 4 KB，下载时**禁止全片擦除**：全片擦除会被设备当作崭新空片（默认表物化、以出厂配置运行、不报故障），已固化的校准参数将不可恢复——校准参数必须由上位机留档，以便误擦后重新下发
+- 参数分区使用 Flash 尾部 4 KB，下载时**禁止全片擦除**：全片擦除会被设备当作崭新空片（默认表物化，工厂校准默认 identity；若键缺失或损坏则置 b2），已固化的配置与校准参数将不可恢复——校准参数必须由上位机留档，以便误擦后重新下发

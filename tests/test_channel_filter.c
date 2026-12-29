@@ -28,7 +28,7 @@ static int failures;
         }                                                          \
     } while ( 0 )
 
-#if (CHANNEL_FILTER_ENABLE != 0)
+#if ( CHANNEL_FILTER_ENABLE != 0 )
 
 /*----------------------------------------------------------------------------*/
 /* 确定性激励                                                                 */
@@ -114,7 +114,7 @@ static double ref_push(double x)
     ref_window[1] = ref_window[2];
     ref_window[2] = x;
     med           = median3d(ref_window[0], ref_window[1], ref_window[2]);
-    ref_ema      += ref_alpha * (med - ref_ema);
+    ref_ema += ref_alpha * (med - ref_ema);
     return ref_ema;
 }
 
@@ -128,7 +128,7 @@ static void test_spike_rejected(void)
     channel_filter_t f;
     uint16_t i;
 
-    channel_filter_init(&f, 10000U); /* 10 Hz：α = 1/3 */
+    channel_filter_init(&f, 10000U);              /* 10 Hz：α = 1/3 */
     CHECK(channel_filter_push(&f, 1000) == 1000); /* 预填，无暖机跳变 */
     CHECK(f.count == CHANNEL_FILTER_WINDOW);
     for ( i = 0U; i < 3U; ++i ) {
@@ -172,12 +172,12 @@ static void test_step_settle(void)
 
     for ( r = 0U; r < (sizeof(rates) / sizeof(rates[0])); ++r ) {
         channel_filter_t f;
-        uint32_t rate   = rates[r];
-        double rate_hz  = (double)rate / 1000.0;
-        double alpha    = 1.0 / (1.0 + (0.2 * rate_hz));
-        double expect   = ceil(log(0.05) / log(1.0 - alpha)) + 1.0;
-        uint32_t n      = 0U;
-        int32_t out     = 0;
+        uint32_t rate  = rates[r];
+        double rate_hz = (double)rate / 1000.0;
+        double alpha   = 1.0 / (1.0 + (0.2 * rate_hz));
+        double expect  = ceil(log(0.05) / log(1.0 - alpha)) + 1.0;
+        uint32_t n     = 0U;
+        int32_t out    = 0;
 
         channel_filter_init(&f, rate);
         (void)channel_filter_push(&f, 0); /* 预填 + 稳态 */
@@ -357,7 +357,7 @@ static void test_pass_through(void)
 
 int main(void)
 {
-#if (CHANNEL_FILTER_ENABLE != 0)
+#if ( CHANNEL_FILTER_ENABLE != 0 )
     test_spike_rejected();
     test_alpha_bounds();
     test_step_settle();
@@ -369,7 +369,7 @@ int main(void)
     test_pass_through();
 #endif
 
-#if (CHANNEL_FILTER_ENABLE != 0)
+#if ( CHANNEL_FILTER_ENABLE != 0 )
     printf("test_channel_filter: %d checks, %d failures\n", checks, failures);
 #else
     /* 变体可区分的日志前缀（run_host_tests.ps1 只看退出码，不受影响）。 */

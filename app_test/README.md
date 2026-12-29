@@ -8,10 +8,13 @@
 
 - **L1 结果层（生产固件编译）**：`channel_ao` 仅在配置生效成功（量程变化在行内 old->new 字段体现）/失败、通道故障状态进入/退出/切换时输出 `elog_*`；`cold_junction_ao` 仅在传感器读失败、连续失败达到无效阈值、恢复时输出；`modbus_ao` 保持既有日志。不输出采样值、统计窗或其他高频观测日志。
 - **L2 轨迹层（仅 app_test 编译）**：每次进入上下文都重跑被测 AO 的 ctor；钩子安装在 ctor 之后、`QActive_start()` 之前（`QActive_start()` 不改写 vptr）。钩子捕获原厂虚表指针，复制 `init`/`isIn`/`getStateHandler`，把 `dispatch` 替换为三通函数。三通先取分发前状态，调用原虚表分发，再取分发后状态并打印一行轨迹：
-  - 状态变化：`<label>: <SIGNAL>: <from> -> <to>`
-  - 未变化：`<label>: sig=<SIGNAL> @ <state> (no transition)`
+  - 状态变化：`<label>:<短信号>:<from>-><to>`
+  - 未变化：`<label>:<短信号>@<state>`
 
-状态名由 `#ifdef APP_TEST` 名表提供（生产编译剔除）；信号名与 `app.h` 的 `app_signal_t` 枚举一致。
+状态名由 `#ifdef APP_TEST` 名表提供（生产编译剔除）；轨迹短名 `CFG=CONFIG_SET_SIG`、
+`APPLIED=CFG_APPLIED_SIG`、`BREAK=BREAK_WINDOW_SIG`、`TXDONE=TX_DONE_SIG`、
+`TXTIME=TX_TIMEOUT_SIG`、`ABORT=DETECT_ABORT_SIG`，其余为同名去 `_SIG` 形式。
+轨迹内容和每次 dispatch 的覆盖不变，仅合并打印调用并缩短文案。
 
 ## 主菜单命令
 
@@ -26,7 +29,7 @@ channel_ao_test              进入 channel_ao_test（零通道启动）
 
 - 通道号从 0 开始，范围 `0 .. BOARD_CHANNEL_COUNT-1`（默认 8 个板位）。
 - 进入任意 `*_test` 上下文后：`help` 打印该上下文子命令，`exit` 或 `back` 停止全部被测 AO 并返回主菜单。
-- 未知命令输出 `unknown command: ... (type help)`，参数错误输出 `bad arguments (type help)`。
+- 未知命令输出 `unknown: ...`，参数错误输出 `bad args (help)`。
 - 行缓冲 128 字节，只接受以 CR/LF 结尾的完整行；超长行整体丢弃并报错。RTT 下行由 `AoTestMenu` 的 10 ms 时间事件轮询（不自建调度循环）。
 - 事件注入按 `app.h` 事件契约构造负载：`CONFIG_SET_SIG`/`MEASURE_SIG`/`CJC_SIG`/`CFG_APPLIED_SIG` 从与生产相同的事件池分配并发布，`FRAME_SIG`/`TX_DONE_SIG`/`TX_TIMEOUT_SIG`/`SAMPLE_SIG`/`SETTLE_SIG`/`BREAK_WINDOW_SIG`/`TICK_SIG`/`DETECT_ABORT_SIG` 使用静态事件（其中 `DETECT_ABORT_SIG` 为生产 AO 自投、无手动注入命令）。
 
@@ -56,9 +59,9 @@ QP 8.1.3 原厂 `QActive_stop()` 的语义只包含退订、清 readySet 位和�
 | `sample <ch>` / `settle <ch>` / `breakwin <ch>` | 向指定通道投递 `SAMPLE_SIG` / `SETTLE_SIG` / `BREAK_WINDOW_SIG` |
 | `status <ch>` | 打印该通道当前状态名、故障状态字与生效配置类型/速率 |
 
-`config` 生成的事件负载遵循 `ch_config_t` 归一化契约：非 TC 类型的 `tc_type` 置 `CH_TC_TYPE_NONE`，非线性类型的 `linear_min/max` 清零。
+`config` 生成的事件负载遵循 `ch_config_t` 归一化契约：非 TC 类型的 `tc_type` 置 `CH_TC_TYPE_NONE`，非线性类型的 `linear_min/max` 清零；`cal` 四槽为恒等系数。
 
-TC/PT100 断线检测位于 Detecting 超状态，叶子状态名为 `checking`（一轮检查）和 `broken`（断线锁存，1 s 重检）；`detecting` 作为超状态名保留。`channel_ao_test` 的 L2 轨迹只打印状态迁移与信号名，不打印 `MEASURE_SIG.value`；真实通道故障发布的规范 NaN 需由完整应用固件注入真实故障后用 `mbpoll` FC04 读输入寄存器验证，本上下文不能断言发布值。
+TC/PT100 断线检测位于 Detecting 超状态，叶子状态名为 `checking`（一轮检查）和 `broken`（断线锁存，1 s 重检）；`detecting` 作为超状态名保留。`channel_ao_test` 的 L2 轨迹只打印状态迁移与信号名，不打印 `MEASURE_SIG.value/frontend`；真实通道故障发布的规范 NaN 需由完整应用固件注入真实故障后用 `mbpoll` FC04 读输入寄存器验证，本上下文不能断言发布值。
 
 测试步骤与预期输出（以 0-10 V 线性通道为例，避免依赖传感器断线硬件状态）：
 
@@ -77,11 +80,11 @@ ch0: started state=unconfigured
 注入后由 QV 原生派发，轨迹与 L1 日志输出样例：
 
 ```text
-ch0: sig=CONFIG_SET_SIG @ unconfigured (no transition)
+ch0:CFG@unconfigured
 I/channel_ao      ch0: config applied type=0->3 tc=255->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
-ch0: APPLY_SIG: unconfigured -> settling
-ch0: SETTLE_SIG: settling -> measuring
-ch0: sig=SAMPLE_SIG @ measuring (no transition)
+ch0:APPLY:unconfigured->settling
+ch0:SETTLE:settling->measuring
+ch0:SAMPLE@measuring
 ```
 
 继续观察 3 s 断线窗口或手动注入：
@@ -89,10 +92,10 @@ ch0: sig=SAMPLE_SIG @ measuring (no transition)
 ```text
 settle 0
 posted settle to ch0
-ch0: sig=SETTLE_SIG @ measuring (no transition)
+ch0:SETTLE@measuring
 breakwin 0
-ch0: BREAK_WINDOW_SIG: measuring -> checking
-ch0: DETECT_ABORT_SIG: checking -> unconfigured
+ch0:BREAK:measuring->checking
+ch0:ABORT:checking->unconfigured
 ```
 
 示例为 0-10 V 线性通道，检测不被支持，Checking entry 的 `start_detection()` enable 失败后经自投 `DETECT_ABORT_SIG` 降级 `unconfigured`。对 TC/PT100 通道，若检查确认断线，`checking` 检查 OK 且非 NORMAL 后转 `broken` 锁存并每 1 s 重检（不采样、不 disable；`breakwin` 在 `broken` 下触发 `Broken -> Checking` 开始新一轮）；检查错误则先复位 `wire=NORMAL`，再 disable：成功回 `settling`→`measuring`，失败直接降级 `unconfigured`（不经 `DETECT_ABORT_SIG`）；恢复健康走同一 `OK+NORMAL` 路径（disable 失败同样直接降级 `unconfigured`，状态 0 随首拍测量上报）。断线/读失败等故障进入与退出由 L1 结果层在状态变化时打印（例如 `W/channel_ao      ch0: fault entered: tc_break`、`I/channel_ao      ch0: fault cleared: tc_break`），不会在每个采样拍或每次同状态重检重复打印。退出：
@@ -116,15 +119,27 @@ exit channel_ao_test
 | 子命令 | 作用 |
 | --- | --- |
 | `frame` / `txdone` / `txtimeout` | 向 AoModbus 投递静态事件 `FRAME_SIG` / `TX_DONE_SIG` / `TX_TIMEOUT_SIG` |
-| `measure <ch> <value> <status>` | 发布原始 `MEASURE_SIG`（池 A）；不做规范化：`status != 0` 时不会自动把 `value` 改成 NaN（真实 AoChannel 输出才满足“状态非 0 ⇔ value 为规范 NaN `0x7FC00000`”契约）；浮点解析不支持 `nan` 字符串 |
+| `measure <ch> <value> <status> [M]` | 发布原始 `MEASURE_SIG`（池 A）；第五参数为未校准前端量 M，省略时 0.0；value 与 M 均按输入原样注入，非 0 状态也可注入任意故障载荷以验证镜像透传；生产 AoChannel 负责非 0 状态规范 NaN；浮点解析不支持 `nan` 字符串 |
 | `cjc <temp_c> <valid>` | 发布 `CJC_SIG` |
 | `applied <ch> <0\|1>` | 发布 `CFG_APPLIED_SIG`（`0`=运行期降级清记账，`1`=配置已接受） |
 | `dump <ch>` | 通过从站核心的保持寄存器回调读回并解码该通道配置块 |
 | `input <ch>` | 通过从站核心的输入寄存器回调按新布局读回该通道 3 个寄存器（基址 = `ch*3`，+0..+1 测量值、+2 状态码），打印解码值、float32 位型与状态；本上下文只启动 AoModbus，可靠观察镜像构造初值（`status=1` + `0x7FC00000`）及手工 `measure` 注入后的镜像/寄存器透传，不产生真实 AoChannel 故障事件 |
-| `status` | 打印 `db_ok`、`commit_failed`、地址基址、合成后的线上从站地址与输入寄存器 26 的设备故障字 |
+| `status` | 打印 `db_ok`、`commit_failed`、解锁状态、cal 损坏掩码、地址基址、线上地址与设备故障字 |
 | `writetest` | 执行配置写→读回用例并恢复测试前配置 |
+| `unlock` | 依次写两个内部解锁魔数并打印两次写结果及 129 状态；不打印魔数 |
+| `cal <ch>` | 解锁后经保持寄存器回调读取并打印该通道四槽 k/b |
+| `calwrite <ch> <slot> <k> <b>` | 经保持寄存器回调写一个对齐的 4 寄存器校准记录 |
+| `frontend <ch>` | 经输入寄存器回调读取该通道未校准 M 的 float32 与位型；锁定返回 EX 02 |
+| `caltest` | 自动检查锁定 EX02、解锁序列、129 状态、四槽写/读回与恢复、错误码、active cal 不变及成功写标志 |
 
-`measure` 发布的事件由 AoModbus 异步处理，而 `app_test` 菜单优先级高于 AoModbus；不要在同一批粘贴里紧跟 `measure` 执行 `input`，应逐行等待上一条返回（看到 `sig=MEASURE_SIG @ serving` 轨迹）后再执行 `input`，否则可能读到旧镜像。真实通道故障的发布值（状态非 0 ⇔ NaN `0x7FC00000`）需在完整应用固件上注入真实故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态寄存器验证。输入区已紧凑为 0..26（CHn 基址 = `3*(n-1)`、冷端 24..25、故障字 26），`mbpoll` 可用一条 FC04 起始 0、数量 27 读完全部输入寄存器；`input <ch>` 只读单通道 3 个寄存器。
+`measure` 发布的事件由 AoModbus 异步处理，而 `app_test` 菜单优先级高于 AoModbus；不要在同一批粘贴里紧跟
+`measure` 执行 `input` 或 `frontend`，应逐行等待 `modbus:MEASURE@serving` 轨迹返回后再读，否则可能
+读到旧镜像。`measure` 刻意保留原始故障载荷注入能力，不把非 0 状态自动改为 NaN；生产
+AoChannel 的“状态非 0 ⇔ 工程值与 M 均为 NaN”仍需在完整应用固件上注入真实故障后，
+用 `mbpoll` FC04 同时读取测量值寄存器与状态寄存器验证。原有输入区仍为 0..26（CHn 基址
+`3*(n-1)`、冷端 24..25、故障字 26），`mbpoll` 可用一条 FC04 起始 0、数量 27 读完全部原有区；
+`input <ch>` 只读单通道 3 个寄存器。解锁后 `frontend <ch>` 读基址 `27+2*ch` 的 2 寄存器 M，
+锁定状态返回 EX 02。
 
 `writetest` 的验证项（上板写语义守护）：
 
@@ -132,37 +147,70 @@ exit channel_ao_test
 2. 四个浮点校准字段（线性下限、线性上限、偏移、增益）分别注入 NaN、+Inf、-Inf，共 12 个非法候选全部应回 EX 03，且读回配置不变；再验证速率码 13 回 EX 03；
 3. 向通道块空档（寄存器 10）写 1 个寄存器、跨通道块边界（起始 0、数量 11）写，均应回 EX 02，镜像不变；
 4. 单寄存器写速率码（寄存器 1 写 2，10 Hz）应只改目标寄存器，其余字段逐字节保持；单寄存器写类型码（寄存器 0 写 8，PT100）应只改复合类型寄存器并把 `tc_type` 归一化为 `CH_TC_TYPE_NONE`；
-5. 测试结束把通道 0 恢复为进入测试前的现场配置（若原本无有效配置则写回出厂默认 TC K 10 Hz），
+5. 测试结束把通道 0 恢复为进入测试前的现场配置（以 `cfg_ok_mask` bit0 判断，若原本无有效配置则写回出厂默认 TC K 10 Hz），
    并读回校验；其他通道与从站地址基址不变（线上地址由基址与本次 enter 采样的拨码码合成）。
+
+`caltest` 在数据库可用且 129 初始为 0 时运行，覆盖项如下：
+
+1. 读 129=0，锁定下读/写校准表及读 frontend 均 EX 02，锁定下写 `129,count=2` 也 EX 02；
+2. 第一魔数只记录步骤、错误值重置、第二魔数单独写入不解锁，完整两步后读 129=1；
+3. 解锁后读取 frontend，并与当前 `modbus.telemetry.frontend[0]` 的编码一致
+   （此前 `measure` 注入值或规范 NaN 均可）；
+4. 对 CH0 四槽逐一写合法 k/b、读整块校验、检查成功写后 b1 为 0、CH0 cal_ok_mask bit0 为 1、
+   applied_mask bit0 不变，再恢复原槽并读回；
+5. 验证 k/b 超限、非有限值、单寄存器写、未对齐、整通道写返回 EX 03，跨通道块及
+   解锁后 `129,count=2` 返回 EX 02，错误写不重新锁定、原系数保持不变；
+6. 检查四槽写入期间 active cal 快照保持不变，输出检查数与 PASS/FAIL，四槽原系数已恢复。
+   本命令不主动注入先前 Flash 写失败或缺键/损坏 KV，因此只验证“成功写后标志为 0”，不声称覆盖
+   强制 cal_ok_mask 清零或先前 b1 的故障恢复全过程。按加载契约，cal 缺键、CRC 坏键及可读损坏均会
+   清 `config.cal_ok_mask` 对应位并置 b2，成功重写后置位。
+
+若当前已经解锁，命令输出 `caltest: locked entry needed`。本测试固件可先 `exit` 再进入上下文，
+重新构造 AO 以检查锁定分支；生产固件只有复位或重新上电才能重新锁定。没有显式重新锁定命令。
+
+`caltest` 只直接检查 `active_cal` 未随校准写入改变，不能自动复位或观察完整 AoChannel 的换算输出。
+完整应用固件的上板用例为：记录原 k/b 与工程值 → 解锁并写入非恒等的合法系数 → 改普通配置
+（如采样速率或用户 gain）→ 确认未复位时仍按旧 k/b 换算 → 复位 → 确认新 k/b 生效；
+另验证原配置同值重试也不会提前使用新系数。代码路径为：`save_cal()` 只更新 `config.cal[]`
+维护镜像，`publish_cfg()` 的 CONFIG_SET 固定携带 `active_cal[]`；启动 `load_all()` 才把新加载值
+同时放入 `config.cal[]` 与 `active_cal[]`。
 
 测试步骤与预期输出样例（逐行输入，待上一条输出/轨迹返回后再发下一条）：
 
 ```text
 modbus_ao_test
 modbus_ao_test: AoModbus started db_ok=1 addr_base=1 addr=1
-enter modbus_ao_test (type help or exit)
+enter modbus_ao_test
 frame
-modbus: sig=FRAME_SIG @ serving (no transition)
+modbus:FRAME@serving
 input 0
 ch0 in: value=nan bits=0x7FC00000 status=1
-measure 0 12.5 0
-modbus: sig=MEASURE_SIG @ serving (no transition)
+measure 0 12.5 0 12.0
+modbus:MEASURE@serving
 input 0
 ch0 in: value=12.500 bits=0x41480000 status=0
 cjc 25.0 1
-modbus: sig=CJC_SIG @ serving (no transition)
+modbus:CJC@serving
 writetest
-modbus writetest start
-writetest: 28 checks, 0 failures: PASS
+writetest start
+writetest: 27 checks,0 failures PASS
+caltest
+caltest start
+caltest: 48 checks,0 failures PASS
+measure 0 12.5 0 12.0
+modbus:MEASURE@serving
+frontend 0
+ch0 frontend: M=12.000 bits=0x41400000
 dump 0
 ch0 cfg type=0 tc=3 rate=2 lin_min=0.000 lin_max=0.000 offset=0.000 gain=1.000
 status
-modbus: db_ok=1 commit_failed=0 addr_base=1 addr=1 addr_ok=1 fault=0x0000
+modbus: db_ok=1 commit_failed=0 unlock=1 cal_ok=0xFF addr_base=1 addr=1 addr_ok=1 fault=0x0000
 exit
 exit modbus_ao_test
 ```
 
-样例假定进入上下文时拨码全断开且采样成功，拨码码为 0。`addr_base` 是寄存器 128 保存的基址，
+样例假定进入上下文时拨码全断开且采样成功，拨码码为 0，且默认 8 通道全部已固化可用，
+因此 `cal_ok=0xFF`；少通道 SKU 的未装配对应位为 0。`addr_base` 是寄存器 128 保存的基址，
 `addr` 是调用 Modbus 地址回调得到的线上地址；若本次 enter 采样拨码码为 `n`，则
 `addr = addr_base + n`。在已构造的 AoModbus 实例中，运行期拨动拨码不改变 `addr`；
 测试固件 `exit` 后再次 `enter` 会重新采样，生产固件每次上电仅由 `main()` 采样一次。
@@ -198,22 +246,22 @@ state
 cjc: state=sampling err_cnt=0 have_reading=1
 tick
 posted 1 TICK_SIG
-cjc: sig=TICK_SIG @ sampling (no transition)
+cjc:TICK@sampling
 fault on
 tmp75 fault injection=on
 tick 3
 posted 3 TICK_SIG
 W/cold_junction_ao sensor read failed (tmp75=-2)
-cjc: sig=TICK_SIG @ sampling (no transition)
-cjc: sig=TICK_SIG @ sampling (no transition)
+cjc:TICK@sampling
+cjc:TICK@sampling
 E/cold_junction_ao sensor invalid after 3 consecutive failures
-cjc: sig=TICK_SIG @ sampling (no transition)
+cjc:TICK@sampling
 fault off
 tmp75 fault injection=off
 tick
 posted 1 TICK_SIG
 I/cold_junction_ao sensor recovered (previous errors=3)
-cjc: sig=TICK_SIG @ sampling (no transition)
+cjc:TICK@sampling
 exit
 exit cold_junction_ao_test
 ```
@@ -223,10 +271,10 @@ exit cold_junction_ao_test
 1. `help` 确认固件运行与 RTT 命令通道正常。
 2. `channel_ao_test` -> `ao list` 确认进入时零通道；`ao start 0` -> `config ...` 观察配置生效 L1 日志与 L2 状态轨迹 -> 手动注入 `sample`/`settle`/`breakwin`/`cjc` -> `ao stop 0` -> `exit`。
 3. `cold_junction_ao_test` -> `state`/`tick` -> `fault on`/`tick 3` 观察失败与无效日志 -> `fault off`/`tick` 观察恢复日志 -> `exit`。
-4. `modbus_ao_test` -> `frame`/`measure`/`cjc` 观察事件与镜像派发（`measure` 后待其轨迹返回再 `input <ch>`） -> `writetest` 验证写语义并恢复现场配置 -> `status` -> `exit`。
+4. `modbus_ao_test` -> `frame`/`measure`/`cjc` 观察事件与镜像派发（`measure` 后待其轨迹返回再 `input <ch>`） -> `writetest` 验证写语义并恢复现场配置 -> 首次进入时 `caltest` 验证校准与恢复四槽 -> `frontend <ch>` 检查注入的 M -> `status` -> `exit`。
 5. 返回主菜单后可直接进入下一个上下文；上一个 AO 已退订、撤防定时器、清空队列并注销。
 
 ## 构建与烧录提示
 
-- EIDE 中切换到 `app_test` target 构建，输出位于 `build/app_test/`。该 target 显式注册 `app_test/` 下全部 `.c`，并预定义 `APP_TEST`（状态名表与 L2 轨迹层）；`QACTIVE_CAN_STOP`（QV 端口停止 API）已由 `board/ports/qp/qp_config.h` 对所有 target 无条件定义，不在 target 宏列表中。为保证测试固件装入 60 KB ROM，`app_test` target 单独使用 `level-image-size` 优化（生产 `prod` 仍为 `level-1`）。
+- EIDE 中切换到 `app_test` target 构建，输出位于 `build/app_test/`。该 target 显式注册 `app_test/` 下全部 `.c`，并预定义 `APP_TEST`（状态名表与 L2 轨迹层）；`QACTIVE_CAN_STOP`（QV 端口停止 API）已由 `board/ports/qp/qp_config.h` 对所有 target 无条件定义，不在 target 宏列表中。为保证测试固件装入 60 KB ROM，`app_test` target 单独使用 `level-image-size` 优化（生产 `prod` 仍为 `level-1`）；专属帮助、断言标签与 L2 轨迹已缩短并合并打印，命令与测试覆盖保持不变。
 - 烧录时不要执行整片擦除：Flash 最后 4 KB（`0x0800F000..0x0800FFFF`）是 `fdb_kvdb` 参数分区，整片擦除会清掉已保存的参数与校准数据。

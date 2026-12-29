@@ -53,17 +53,6 @@
 #endif
 
 /**
- * @brief 硬件修订：1=旧板（REV1），2=新板（REV2）。
- */
-#ifndef BOARD_HW_REV
-#define BOARD_HW_REV 1U
-#endif
-
-#if ( BOARD_HW_REV != 1U ) && (BOARD_HW_REV != 2U)
-#error BOARD_HW_REV out of range (1..2)
-#endif
-
-/**
  * @brief 地址拨码开关路数；bit0=SW_ADDR1、bit1=SW_ADDR2、bit2=SW_ADDR3。
  */
 #define BOARD_ADDR_SWITCH_COUNT 3U

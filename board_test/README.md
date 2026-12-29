@@ -179,7 +179,7 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 - `pt100`：比例式三线 PT100，激励 500 uA，`value` 单位为 °C；断线检测为 P/N 单端共地两相（reference 选择内部 2.5 V、gain=1、BUF=1、IDAC 500 uA×2 与 fast_startup 继承测量配置；P 相 AIN5/AVSS，N 相 AIN4/AVSS，检测相固定 100 Hz：cfg0=0x04868B、cfg1=0x200C5B/0x200C4B；TC 断线 cfg0=0x0C8800、cfg1=0x240C54）。板上确认（2026-12-18）：TC 断线 GAIN_16 方案两发确认（开路饱和 0x7FFFFF→BROKEN，短接 0x01E0EB→NORMAL，阈值 0x500000）；PT100 100 Hz 检测相与 BUF=1 配置经 burnout 测试确认（全开两相饱和 0x7FFFFF→BROKEN_RETURN）。历史 vbias=0 饱和太慢、vbias=1＋单位增益稳态 1.685 V 但 τ≈0.75 s 太慢，加等待不可行。
 - `ma` / `4-20ma`：4-20 mA 电流输入，PGA 增益 2，`value` 按 4..20 mA 直接显示 mA。
 - `v` / `0-10v`：0-10 V 电压输入，PGA 增益 1，`value` 按 0..10 V 直接显示 V。
-- 校准系数固定为 gain=1、offset=0；转换失败（例如开路导致 PT100 电阻非正）会打印 `convert=ERR_CONVERSION`，但原始码与原始电阻/热电势仍会打印。
+- 用户校准系数固定为 gain=1、offset=0；board_test 走原有 `analog_input_convert_sample()` 驱动诊断，生产工厂 k/b 与校准寄存器不参与本独立测试。转换失败（例如开路导致 PT100 电阻非正）会打印 `convert=ERR_CONVERSION`，但原始码与原始电阻/热电势仍会打印。
 
 | 子命令 | 作用 |
 | --- | --- |
@@ -188,7 +188,7 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 | `burnout` | 对当前 TC/PT100 配置执行检测开/关对比：`measure` -> `break`（PT100 两相 `PENDING` 循环，最终含 `wire=`）-> `restore`；线性类型提示不支持 |
 | `run <type> <ch\|all>` | 自包含流程：setup/复位全部器件 -> 对单通道或全部通道配置、等待并打印（TC/PT100 自动包含 burnout 开/关对比）-> teardown |
 | `status` | 打印当前交互会话是否已配置及通道/类型 |
-| `sw <ch>` | 读取并打印该通道当前前端 `COM`/`CV` 引脚电平（含当前修订的引脚名），如 REV1 `ch0 sw: COM=PA4(1) CV=PB1(0)`、REV2 `ch0 sw: COM=PB3(1) CV=PB5(0)` |
+| `sw <ch>` | 读取并打印该通道当前前端 `COM`/`CV` 引脚电平（含新板的引脚名），例如 `ch0 sw: COM=PB3(1) CV=PB5(0)` |
 | `sw <ch> <com> <cv>` | 手动设置该通道前端 `COM`/`CV` 电平（`0`/`1`），写入后回读并打印当前电平；不改变 ADC 配置与当前 `cfg` 会话 |
 
 前端 `COM`/`CV` 电平（`analog_input_configure()` 自动按输入类型设置）：
@@ -200,7 +200,7 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 | 0-10 V | 1 | 0 |
 | 4-20 mA | 1 | 1 |
 
-`sw` 打印的引脚名与电平来自共享 `board_pinmap`，随 `BOARD_HW_REV` 变化（REV1 旧板对应 `*` target，REV2 新板对应 `*_rev2` target；完整两版对照见仓库根 `README.md`）。
+`sw` 打印的引脚名与电平来自共享 `board_pinmap`，固定使用新板映射；完整引脚表见仓库根 `README.md`。
 
 `cfg` 成功后会话与引脚电平保持；`run` 结束时的 teardown 会把 `COM`/`CV` 恢复为低电平；手动 `sw` 只改引脚电平，下次 `cfg`/`run` 会按类型覆盖，`back` 退出上下文时由 teardown 复位。未建立会话时首次 `sw` 会先执行 setup（配置 GPIO 为推挽输出），不会改变或伪造当前配置状态。
 
@@ -235,5 +235,5 @@ setup 复位板级引脚、调用 `wk_usart1_init()`（9600 8N1）、关闭 USAR
 
 ## 构建与烧录提示
 
-- EIDE 中切换到 `board_test`（旧板）或 `board_test_rev2`（新板）target 构建，输出位于对应 `build/<target>/`；`prod`/`prod_rev2` 保持生产固件配置，`app_test`/`app_test_rev2` 为应用层逐 AO 隔离测试固件。
+- EIDE 中切换到 `board_test` target 构建，输出位于 `build/board_test/`；`prod` 为生产固件，`app_test` 为应用层逐 AO 隔离测试固件，三者均固定使用新板映射。
 - 烧录时不要执行整片擦除：Flash 最后 4 KB（`0x0800F000..0x0800FFFF`）是 `fdb_kvdb` 参数分区，整片擦除会清掉已保存的参数与校准数据。
