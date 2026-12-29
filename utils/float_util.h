@@ -27,13 +27,13 @@ static inline bool float_is_finite(float value)
     return (value >= -FLT_MAX) && (value <= FLT_MAX);
 }
 
-/** @brief 通道故障时测量值的规范静默 NaN float32 位型（0x7FC00000）。 */
-#define CH_MEASURE_NAN_BITS 0x7FC00000UL
+/** @brief 规范静默 NaN 的 float32 位型（0x7FC00000）。 */
+#define FLOAT_QUIET_NAN_BITS 0x7FC00000UL
 
-/** @brief 生成通道故障时使用的规范静默 NaN float32（精确位型）。 */
-static inline float ch_measure_nan(void)
+/** @brief 构造规范静默 NaN float32（精确位型 0x7FC00000）。 */
+static inline float float_quiet_nan(void)
 {
-    uint32_t bits = (uint32_t)CH_MEASURE_NAN_BITS;
+    uint32_t bits = (uint32_t)FLOAT_QUIET_NAN_BITS;
     float value;
 
     memcpy(&value, &bits, sizeof(value));

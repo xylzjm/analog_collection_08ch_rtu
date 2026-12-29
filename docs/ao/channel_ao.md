@@ -68,7 +68,7 @@
 
 测量值契约：`status == 0` 时 `value` 为滤波后工厂/用户校准工程值，`frontend` 为
 滤波后、工厂校正前的 M；`status != 0`（码 1..8）时唯一发布出口 `publish()` 把两者统一置为
-规范静默 NaN（float32 位型 `0x7FC00000`，`ch_measure_nan()`；高字 `0x7FC0`、低字 `0x0000`）；
+规范静默 NaN（float32 位型 `0x7FC00000`，`float_quiet_nan()`；高字 `0x7FC0`、低字 `0x0000`）；
 故障恢复后下一拍成功采样恢复正常值。
 
 断线码按**通道类型**解释：TC 通道任一断线结果一律报 2（回路开路，两根线位不可
@@ -183,7 +183,7 @@ M、工厂 k/b 与传感器/量程换算；`context.gain/offset` 在此承载工
 用户 `cfg.gain/cfg.offset` 由 AO 在接口返回后施加，结果非有限时发布状态 8。
 M 由纯 `analog_input_convert_frontend()` 单独计算，失败同样发布状态 8；任一步失败都不发布
 Inf/NaN 成功结果。`publish()` 是所有 `MEASURE_SIG` 的唯一出口：
-`status != CH_STATUS_OK` 时把 `value` 与 `frontend` 均置为规范静默 NaN（`ch_measure_nan()`）；
+`status != CH_STATUS_OK` 时把 `value` 与 `frontend` 均置为规范静默 NaN（`float_quiet_nan()`）；
 `status == 0` 时分别透传工程值与未校准 M。故障分支不参与滤波/换算输出。
 `ctx` 组装填写 `cold_junction=cjc_temp`、`linear_min/linear_max=cfg.*`、
 `gain/offset=cal.k/b[type]`；用户 `cfg.gain/cfg.offset` 不写入 ctx。

@@ -852,8 +852,8 @@ void modbus_ao_ctor(modbus_ao_t* me,
         memset(&me->config.cfg[ch], 0, sizeof(me->config.cfg[ch]));
         ch_cal_identity(&me->config.cal[ch]);
         ch_cal_identity(&me->active_cal[ch]);
-        me->telemetry.value[ch]    = ch_measure_nan();
-        me->telemetry.frontend[ch] = ch_measure_nan();
+        me->telemetry.value[ch]    = float_quiet_nan();
+        me->telemetry.frontend[ch] = float_quiet_nan();
         me->telemetry.status[ch]   = (uint16_t)CH_STATUS_UNCONFIGURED;
     }
 

@@ -610,7 +610,7 @@ static void test_frontend_layout(void)
         reg_map_frontend_encode(frontend, (uint16_t)(base + 1U), 1U, buf);
         CHECK(modbus_slave_get_u16(&buf[0]) == (uint16_t)(bits & 0xFFFFU));
     }
-    frontend[0] = ch_measure_nan();
+    frontend[0] = float_quiet_nan();
     reg_map_frontend_encode(frontend, REG_MAP_FRONTEND_BASE, 2U, buf);
     CHECK(modbus_slave_get_u16(&buf[0]) == 0x7FC0U);
     CHECK(modbus_slave_get_u16(&buf[2]) == 0x0000U);
@@ -742,11 +742,11 @@ static void test_invalid_measure_nan(void)
     uint16_t status[BOARD_CHANNEL_COUNT];
     uint8_t buf[REG_MAP_CH_IN_LEN * 2U];
     const reg_span_t* span;
-    float nan_value = ch_measure_nan();
+    float nan_value = float_quiet_nan();
     uint16_t i;
 
     /* 辅助生成的 NaN 位型精确等于规范值，不依赖 NAN 宏变体。 */
-    CHECK(float_to_bits(nan_value) == CH_MEASURE_NAN_BITS);
+    CHECK(float_to_bits(nan_value) == FLOAT_QUIET_NAN_BITS);
     CHECK(float_to_bits(nan_value) == 0x7FC00000U);
 
     for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {

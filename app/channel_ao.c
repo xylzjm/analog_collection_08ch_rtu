@@ -192,10 +192,10 @@ static void publish(channel_ao_t* me,
     evt->ch       = me->ch;
     evt->value    = (status == (uint16_t)CH_STATUS_OK)
                         ? value
-                        : ch_measure_nan();
+                        : float_quiet_nan();
     evt->frontend = (status == (uint16_t)CH_STATUS_OK)
                         ? frontend
-                        : ch_measure_nan();
+                        : float_quiet_nan();
     evt->status   = status;
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }

@@ -426,7 +426,7 @@ static void caltest_exec(void)
     wt_check(write_regs(REG_MAP_CAL_BASE, 4U, cand_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
              "b03");
     cand      = orig;
-    cand.k[0] = ch_measure_nan();
+    cand.k[0] = float_quiet_nan();
     reg_map_cal_encode(&cand, cand_block);
     wt_check(write_regs(REG_MAP_CAL_BASE, 4U, cand_block) == MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE,
              "nan03");

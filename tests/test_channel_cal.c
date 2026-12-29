@@ -25,7 +25,7 @@ static int failures;
 
 static float nan_value(void)
 {
-    return ch_measure_nan();
+    return float_quiet_nan();
 }
 
 /*----------------------------------------------------------------------------*/
