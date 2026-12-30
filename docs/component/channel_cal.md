@@ -1,7 +1,7 @@
 # channel_cal — 工厂校准纯逻辑
 
-`app/channel_cal.h/.c` 是无 QP 运行时的纯模块，供 `modbus_ao.c`、`channel_ao.c`、
-`app_test` 注入路径与宿主测试共用。模块不访问 Flash、不访问 GPIO、不写日志。
+`app/channel_cal.h/.c` 是无 QP 运行时的纯模块，供 `modbus_ao.c`、`param_store.c`、
+`channel_ao.c`、`app_test` 注入路径与宿主测试共用。模块不访问 Flash、不访问 GPIO、不写日志。
 
 ## 1. 系数与槽序
 
@@ -32,9 +32,11 @@ KV 读入与协议写入均在边界调用 `ch_cal_validate()`，无独立 KV �
 ## 3. 边界职责
 
 - 协议写入：AO 完成读-改-写后调用 `ch_cal_validate()` 一次，非法回 EX 03。
-- KV 读入：AO 直接读取 32 B `ch_cal_t`，调用 `ch_cal_validate()` 一次；缺键、不可读
-  （含 CRC 坏键）及可读损坏均回退 identity，并清 `config.cal_ok_mask` 对应位（b2）；成功重写后置位。
-- 空盘首次启动由 `param_defaults` 预写 `cal/ch0..7` identity；加载失败不再静默。
+- KV 读入：`param_store_load_cal()` 读取 32 B `ch_cal_t` 并在键边界调用 `ch_cal_validate()` 一次，
+  失败不写输出；缺键、不可读
+  （含 CRC 坏键）及可读损坏由 `load_all()` 保持 identity 兜底并让 `config.cal_ok_mask`
+  对应位保持 0（b2），成功重写后置位。
+- 空盘首次启动由 `param_store` 的 `param_defaults` 预写 `cal/ch0..7` identity；加载失败不再静默。
 - 内部调用方传非空对象地址；本模块不为不可达路径添加重复 NULL/范围兜底。
 - 纯模块本身不保存解锁状态；解锁魔数和 RAM 生命周期只在 `modbus_ao.c`。锁定只限制校准区
   82..209 的写入，读取校准系数与前端 M 不经过本模块，也不受锁定限制。

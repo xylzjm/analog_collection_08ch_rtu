@@ -188,8 +188,9 @@ void reg_map_ch_encode(const ch_config_t* cfg,
 /**
  * @brief 把 10 个大端寄存器解码为类型化配置。
  *
- * 只做布局：大于 10 的输入类型码解码为 0xFF，以便 modbus_ao.c 中的校验
- * 拒绝它；语义校验仍留在那里（契约记录在 app.h 的 ch_config_t 上）。
+ * 只做布局：大于 10 的输入类型码解码为 0xFF，以便 config_validate.c 中的
+ * config_validate() 拒绝它；语义校验仍由该函数执行（契约记录在 app.h 的
+ * ch_config_t 上）。
  *
  * @param buf REG_MAP_CH_CFG_LEN * 2 字节，按线上字节序。
  * @param cfg 接收解码后的配置。

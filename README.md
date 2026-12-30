@@ -16,15 +16,15 @@ board_test/             板上驱动层测试固件（RTT 命令树六用例，�
 app_test/               板上应用层逐 AO 隔离测试固件（手册见 app_test/README.md）
 ```
 
-- `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`、工厂校准纯逻辑 `channel_cal.h/.c`（恒等/限幅/32 B `ch_cal_t`），码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；原有遥测值为滤波后工程值，另有未校准前端量 M）。
-- `tests/`：5 个宿主纯逻辑测试可执行，按 `-Suite fast|full` 分层（默认 `fast`；当前两层等价，均为日常门禁）：`test_reg_map`、`test_analog_input_convert`、`test_channel_cal`、`test_channel_filter`、`test_channel_filter_disabled`。只链接纯逻辑源码，不链接 QP/C，不含设备假件或 FlashDB 桩。`tests/run_host_tests.ps1` 编译并运行这些纯逻辑测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
+- `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），纯寄存器映射 `reg_map.h/.c`、工厂校准纯逻辑 `channel_cal.h/.c`（恒等/限幅/32 B `ch_cal_t`），码值软件滤波 `channel_filter.h/.c`（中值-3 + EMA 级联，τ = 0.2 s，编译期固定、全通道同参；原有遥测值为滤波后工程值，另有未校准前端量 M），配置与地址边界校验纯逻辑 `config_validate.h/.c`（校验+归一化同一次操作、失败不改入参，`config_addr_valid()` 校验 1..240 基址），参数持久化 `param_store.h/.c`（唯一包含 `flashdb.h` 的生产编译单元：`fdb_kvdb` 单实例、KV schema/默认表、加载值校验、读写与写后回读验证）。
+- `tests/`：6 个宿主纯逻辑测试可执行，按 `-Suite fast|full` 分层（默认 `fast`；当前两层等价，均为日常门禁）：`test_reg_map`、`test_config_validate`、`test_analog_input_convert`、`test_channel_cal`、`test_channel_filter`、`test_channel_filter_disabled`。只链接纯逻辑源码，不链接 QP/C，不含设备假件或 FlashDB 桩（`param_store` 不进宿主测试）。`tests/run_host_tests.ps1` 编译并运行这些纯逻辑测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
 - 板上测试固件：`board_test/` 是驱动层 RTT 命令树固件（SPI/I2C/RS485/TMP75/SIG24131/模拟输入功能六个用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、不属于六个驱动用例），`app_test/` 是应用层逐 AO 隔离状态机测试固件（含 L2 状态轨迹）；各自的操作手册分别为 `board_test/README.md` 与 `app_test/README.md`。
 - EIDE 构建目标：`prod`（生产固件）、`board_test`、`app_test`；硬件固定使用新板引脚映射。用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
 - `board/`：时钟、外设、SysTick/NVIC 与板级设备对象，包括地址拨码的硬件适配；不初始化日志、不在 `board_init()` 内打开 FlashDB。
 - `board/ports/`：SEGGER RTT、EasyLogger、FlashDB/FAL、QP 的移植代码。
 - `board/vendor_wk/`：WorkBench 生成代码，保留其原始注释。
 
-应用层设计（活动对象划分、事件契约、容量与启动）见 `docs/qp-application-design.md`，每个活动对象的独立设计文档见 `docs/ao/`（`channel_ao.md` ×8 实例、`cold_junction_ao.md`、`modbus_ao.md`），纯寄存器映射见 `docs/component/reg_map.md`，工厂校准纯逻辑见 `docs/component/channel_cal.md`；本文只描述板级、驱动与移植。应用层已按设计实现（10 个活动对象 + 纯模块 `reg_map`、`channel_cal`、`channel_filter`；AoModbus 自含镜像、写事务与持久化），板上行为（时序、固化、断线码、出厂校准）尚待硬件验证。
+应用层设计（活动对象划分、事件契约、容量与启动）见 `docs/qp-application-design.md`，每个活动对象的独立设计文档见 `docs/ao/`（`channel_ao.md` ×8 实例、`cold_junction_ao.md`、`modbus_ao.md`），纯寄存器映射见 `docs/component/reg_map.md`，工厂校准纯逻辑见 `docs/component/channel_cal.md`；本文只描述板级、驱动与移植。应用层已按设计实现（10 个活动对象 + 纯模块 `reg_map`、`channel_cal`、`channel_filter`、`config_validate`；AoModbus 自含镜像、写事务与事件，持久化经 `param_store`），板上行为（时序、固化、断线码、出厂校准）尚待硬件验证。
 
 ## 启动顺序
 
@@ -55,7 +55,7 @@ SysTick/NVIC 在 `QF_onStartup()` 配置（SysTick 1 ms、NVIC 优先级），�
 
 日志必须先于 `board_init()` 初始化，`board_init()` 内的 `elog_error()` 诊断信息才可见。
 
-参数存储的初始化不在 `board_init()` 内。`modbus_ao.c` 直接使用 FlashDB：构造期内 `fdb_kvdb_init()` 打开 `fdb_kvdb` 分区（FlashDB 在 `_fdb_init_ex` 内自行调用 `fal_init()`，无需显式调用；`QF_run()` 之前）。日志必须在 `fdb_kvdb_init()` 之前启动。持久化写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`/`caltest`）在目标板上覆盖；宿主纯逻辑测试不覆盖 FlashDB。
+参数存储的初始化不在 `board_init()` 内。`app/param_store.c` 是唯一包含 `flashdb.h` 的生产编译单元，由 `modbus_ao_ctor()` 经 `param_store_open()` 调用 `fdb_kvdb_init()` 打开 `fdb_kvdb` 分区（FlashDB 在 `_fdb_init_ex` 内自行调用 `fal_init()`，无需显式调用；仍在 `QF_run()` 之前）。日志必须在 `fdb_kvdb_init()` 之前启动。持久化写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`/`caltest`）在目标板上覆盖；宿主纯逻辑测试不覆盖 FlashDB。
 
 ## 日志链路
 
@@ -88,7 +88,7 @@ elog_* / FDB_PRINT / printf
 - FAL 端口对读写擦做溢出安全的范围检查；擦除要求 offset 和 size 都按 1 KB 对齐。
 - 写操作逐字节调用 `flash_byte_program()` 并回读校验。
 - 参数库还保存 `cal/ch0..7` 出厂校准，每键直接保存 32 B `ch_cal_t`（4 槽 k/b，无头字段）。
-  cal 随 cfg/dev 加入默认参数表并预写 identity；缺键、CRC 坏键及可读损坏均回退恒等并清
+  cal 随 cfg/dev 加入默认参数表（`param_defaults`，由 `param_store` 持有，共 17 行）并预写 identity；缺键、CRC 坏键及可读损坏均回退恒等并清
   `config.cal_ok_mask` 对应位（b2），成功重写置位。`config.cfg_ok_mask/cal_ok_mask` 的 bit ch=1
   表示已固化且可用，加载失败清位。
   现有 FlashDB 无法区分 CRC 坏键与真正缺键，二者同走不可查找路径但均置 b2，详见 `docs/ao/modbus_ao.md`。

@@ -31,8 +31,8 @@
 /**
  * @brief 存放参数的 FAL 分区。
  *
- * 由 FAL 分区表（fal_cfg.h）命名，并由 modbus_ao.c 传给
- * fdb_kvdb_init()，两处调用点因此不会相互脱节。
+ * 由 FAL 分区表（fal_cfg.h）命名，并由 param_store_open() 传给
+ * fdb_kvdb_init()，分区名与调用点因此不会相互脱节。
  */
 #define BOARD_PARAM_PARTITION "fdb_kvdb"
 

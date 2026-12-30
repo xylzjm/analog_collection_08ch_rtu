@@ -1,8 +1,9 @@
 # AoModbus — Modbus 从站活动对象
 
-协议终结者：拥有 `modbus_slave` 实例（USART1/TMR14 经板级端口）、数据空间类型化镜像、
-保持寄存器写事务与参数持久化（FlashDB `fdb_kvdb` 直连）；`reg_map` 是它调用的纯映射。
-一个 AO 一个文件（`app/modbus_ao.h/.c`）。总体设计见 `docs/qp-application-design.md`。
+协议终结者：拥有 `modbus_slave` 实例（USART1/TMR14 经板级端口）、数据空间类型化镜像与
+保持寄存器写事务（校验 → 固化 → 镜像/发布）；参数持久化委托 `app/param_store.*`（FlashDB
+`fdb_kvdb` 归它所有），配置与地址边界校验委托 `app/config_validate.*`，`reg_map` 是它调用的
+纯映射。一个 AO 一个文件（`app/modbus_ao.h/.c`）。总体设计见 `docs/qp-application-design.md`。
 
 ## 1. 基线与范围
 
@@ -11,7 +12,7 @@
 | 需求 | 配置写、遥测读、地址合成、故障位域与默认锁定的出厂两点校准；详见 §2–§6 |
 | 协议 | Modbus RTU 9600 8N1；FC03/06/16、FC04、FC17 |
 | 数值编码 | float32（IEEE-754），2 寄存器，大端字序（高字在低地址）；u16 单寄存器 |
-| 独占资源 | 从站核心、板级端口、RX/TX 缓冲与参数分区 |
+| 独占资源 | 从站核心、板级端口、RX/TX 缓冲；参数分区经 `param_store` 访问 |
 | 镜像 | `config`/`telemetry`/`store`；基址在 `config.addr/addr_ok` |
 | 构造输入 | `dip_code`：上电采样并注入的拨码码，独立于镜像与 KV |
 | 只读输入 | 构造时接收 `dip_code`；AO 不包含 board/dip_switch 头，不访问 GPIO |
@@ -27,7 +28,8 @@ FC01/02/05/15 无数据空间，回 EX 01；冷端+设备故障由输入寄存�
 
 ## 2. 职责与不变量
 
-1. **原有配置写入语义**：通道配置与地址整帧校验，合法后同步固化并回读，成功才更新镜像。
+1. **原有配置写入语义**：通道配置与地址整帧校验（`config_validate`/`config_addr_valid`），
+   合法后同步固化并回读（`param_store_save_cfg/save_addr`），成功才更新镜像。
    配置成功发布 `CONFIG_SET_SIG`，地址成功不发布。固化失败回 EX 04、置 b1、镜像不动；
    cfg/addr 仅实际固化成功才清 b1，有效镜像同值 EX 00 免写不清 b1；`cfg_ok_mask` 对应位或 `addr_ok=0` 时即使同值也必须重新固化。
 2. **校准维护语义**：校准默认锁定，解锁只存在于 RAM。**锁定只限制校准区 82..209 的写入，
@@ -48,8 +50,15 @@ FC01/02/05/15 无数据空间，回 EX 01；冷端+设备故障由输入寄存�
 5. **同步可读**：寄存器回调在 `modbus_slave_advance()`（本 AO RTC）内同步执行，
    事件之外无共享数据旁路。帧事件用静态事件，核心捕获期间至多一条在途。
 6. **单步构造**：`modbus_ao_ctor(me, slave, slave_cfg, dip_code)` 接收板级从站实例、
-   平台半配置与上电采样拨码码，补齐回调/身份、构建核心并打开参数数据库。
+   平台半配置与上电采样拨码码，补齐回调/身份、构建核心并经 `param_store_open()`
+   打开参数数据库。
    启动仍在 Serving entry 的 `modbus_slave_start()`。
+
+模块边界：AoModbus 仍拥有镜像、写事务（校验 → 固化 → 更新镜像/发布的顺序不变）、事件、
+从站、地址合成与故障字；`config_validate`/`ch_cal_validate` 是纯校验（写路径由 AO 在事务内
+调用，KV 加载路径由 `param_store` 在键边界调用），`param_store` 负责 KV 读写、同值免写与
+写后回读验证（不更新镜像），三者都不持有 AO 状态、不回调活动对象：唯一的调用方向是
+AoModbus 调它们，`param_store` 加载时再调用两个纯校验模块。
 
 ## 3. 事件契约（本 AO 相关行）
 
@@ -171,12 +180,13 @@ latched = (store.commit_failed ? PARAM_WRITE)
         | (!store.db_ok ? FDB_INIT)
 ```
 
-空盘首次启动由默认表预写 `cal/ch0..7` 为四槽 identity。校准缺键、不可读（含 CRC 坏键）及
+空盘首次启动由 `param_store` 的默认表（`param_defaults`）预写 `cal/ch0..7` 为四槽 identity。
+校准缺键、不可读（含 CRC 坏键）及
 可读损坏均回退 identity 并清 `cal_ok_mask` 对应位（b2），不阻止已有配置发布；
 成功重写该通道校准后置位。数据库不可用时只报 b3，后续所有提交仍安全回 EX 04。
 
 **FlashDB CRC 边界的已知限制**：当前中间件的 `find_kv_cb()` 会跳过 CRC 失败的键，
-因此 `param_read()` 对 CRC 坏键得到的 `saved.len=0` 与真正缺键相同。二者同走不可查找路径，
+因此 `param_store` 的读键路径（内部 `param_read()`）对 CRC 坏键得到的 `saved.len=0` 与真正缺键相同。二者同走不可查找路径，
 均回退 identity 并清 `cal_ok_mask` 对应位（b2），不再静默；可读内容的长度、非有限值或限幅损坏也清位。
 若产品要求区分 CRC 坏键与真正缺键，需要另行批准存储读取策略，
 本实现未修改 `../middleware`。
@@ -190,7 +200,10 @@ AoModbus (top, 初始 → Serving)
 └── Serving（modbus_slave_start 后的常驻服务态，全部内部转换）
 ```
 
-初始转换在 `QF_run()` 前订阅 `MEASURE_SIG/CJC_SIG/CFG_APPLIED_SIG`，调用 `load_all()`。
+初始转换在 `QF_run()` 前订阅 `MEASURE_SIG/CJC_SIG/CFG_APPLIED_SIG`，调用 `load_all()`：
+`load_all()` 留在 `modbus_ao.c`，内部经 `param_store_load_cfg/load_cal/load_addr` 读入，
+键存在性、长度与值的校验在 `param_store` 内完成，AO 只按返回值维护
+`cfg_ok_mask/cal_ok_mask/addr_ok`、地址回退默认 1 与 `active_cal[]`。
 每个已装配通道加载 cfg/cal 后，`active_cal[ch]=config.cal[ch]`；为 `cfg_ok_mask` 对应位为 1 的通道发布
 `CONFIG_SET_SIG{ch,cfg,cal}` 时 cal 取自 active_cal，再进 Serving。
 Serving 处理 FRAME/TX 事件与三类镜像/记账事件，校准写事务不形成新状态。
@@ -198,15 +211,18 @@ Serving 处理 FRAME/TX 事件与三类镜像/记账事件，校准写事务不�
 ### 原有配置/地址写
 
 ```text
-reg_map_check → 单通道配置块或寄存器 80 → 全量校验
-→ 有效镜像同值且有效标志成立：免写
-→ 否则 param_commit：写入 + 无条件读回 + 长度/memcmp
-→ cfg/addr 实际固化成功才更新镜像并清 b1；配置发布 CONFIG_SET_SIG（cal=active_cal），地址不发布
-→ 有效 cfg/addr 镜像同值且标志有效：免写 EX 00，不实际固化、不清 b1
-→ 失败镜像不动、不发布、置 b1、EX 04
+reg_map_check → 单通道配置块或寄存器 80 → 全量校验（config_validate / config_addr_valid）
+→ param_store_save_cfg/save_addr（收 current/current_ok 镜像快照）：
+  同值免写比较、写入 + 无条件读回 + 长度/memcmp 都在 param_store 内完成
+→ OK：更新镜像、清 b1；配置另清 applied 位并发布 CONFIG_SET_SIG（cal=active_cal），地址不发布
+→ NO_CHANGE：有效镜像同值且标志有效，免写 EX 00，不实际固化、不清 b1
+→ ERR：镜像不动、不发布、置 b1、EX 04
 ```
 
 `EX 00 = 已固化`，配置是否被硬件接受由 `CFG_APPLIED_SIG` 记账；同值重写可在 applied=0 时重试。
+全量校验即 `config_validate()`（校验+归一化是同一次操作，失败不改入参）与基址的
+`config_addr_valid()`（1..240，模块内带 `REG_MAP_DEV_ADDR_MAX` 上限与拨码偏移断言）；
+写事务与 KV 读入共用这同一处边界校验。
 地址成功后的本帧仍按旧地址应答。
 
 ### 校准写事务
@@ -216,10 +232,12 @@ reg_map_check + 写分支的锁定边界（仅写，读不经此处）
 → 命中连续校准跨度 REG_SPAN_CH_CAL；holding_write() 的单通道包含检查保证起止落在同一通道 16 寄存器块内，跨通道/跨跨度先回 EX 02
 → 再按写入子区间在 config.cal[ch] 现值上读-改-写生成候选并解码（未写入的寄存器保持现值）
 → ch_cal_validate() 校验整通道四槽候选（全部有限且在 k/b 限幅内），非法回 EX 03，不改镜像/Flash
-→ 有效镜像同值且 cal_ok_mask 对应位为 1：免写
-→ 否则直接以 32 B ch_cal_t 提交 param_commit 并读回验证（cal_ok_mask 位为 0 时即使 identity 候选也强制提交）
-→ 成功更新 config.cal[ch]、置 cal_ok_mask 对应位并清 b1，返回 EX 00
-→ 失败镜像不动、置 b1、返回 EX 04
+→ param_store_save_cal（收 current/current_ok 镜像快照）：有效镜像同值且 cal_ok_mask
+  对应位为 1 时同值免写，否则以 32 B ch_cal_t 提交并回读验证
+  （cal_ok_mask 位为 0 时即使 identity 候选也强制提交）
+→ OK：更新 config.cal[ch]、置 cal_ok_mask 对应位并清 b1，返回 EX 00；
+  NO_CHANGE：免写、同样清 b1 并返回 EX 00（cal_ok_mask 对应位此时已为 1）
+→ ERR：镜像不动、置 b1、返回 EX 04
 → 全程不更新 active_cal、不发布 CONFIG_SET_SIG、不重配通道
 ```
 
@@ -228,15 +246,19 @@ cal 写入不是运行期换型或换系数事件，普通改配和同值重试�
 
 ### 持久化
 
+存储本身归 `app/param_store.c`：KV schema、默认表与写后回读验证都在那个模块，本 AO 只
+按通道/地址调用 `param_store_save_*`/`param_store_load_*` 并据返回值更新镜像与标志。
+
 | 键 | 值 | 说明 |
 | --- | --- | --- |
 | `cfg/ch0`..`cfg/ch7` | 原 `ch_config_t` 本体 20 B | 布局不变 |
-| `cal/ch0`..`cal/ch7` | `ch_cal_t` 32 B | 四槽 k/b；加入 param_defaults 并预写 identity 默认 |
+| `cal/ch0`..`cal/ch7` | `ch_cal_t` 32 B | 四槽 k/b；加入 `param_store` 的 `param_defaults` 并预写 identity 默认 |
 | `dev/addr` | u16 2 B | 原布局不变 |
 
 校准 KV 值直接为 32 B `ch_cal_t`：`float k[4]`、`float b[4]`，无头字段或版本字段。
-`param_defaults` 行序为 `cfg/ch0..7`、`dev/addr`、`cal/ch0..7`，共 17 行；cal 行均指向
-`default_ch_cal` identity 系数。`param_commit()` 的验证缓冲为 `sizeof(ch_cal_t)`；配置和地址提交仍分别验证
+`param_store` 的 `param_defaults` 行序为 `cfg/ch0..7`、`dev/addr`、`cal/ch0..7`，共 17 行；
+cal 行均指向 `default_ch_cal` identity 系数。提交路径的验证缓冲为 `sizeof(ch_cal_t)`；
+配置和地址提交仍分别验证
 实际长度 20 B、2 B。键名由 `BOARD_POSITIONS` 展开，少通道 SKU 不加载/不使用未装配键。
 
 ### 容量与故障
@@ -255,5 +277,5 @@ cal 写入不是运行期换型或换系数事件，普通改配和同值重试�
 `frontend` 在锁定与解锁状态都能读取。
 `caltest` 只检查成功写后标志为 0，不强制注入先前写失败或损坏 KV；
 完整“写 cal → 改配 → 未复位仍旧值 → 复位后新值”步骤见 `app_test/README.md`。
-宿主 `test_reg_map` 与 `test_channel_cal` 覆盖纯映射和限幅，不链接 FlashDB。
+宿主 `test_reg_map`、`test_config_validate` 与 `test_channel_cal` 覆盖纯映射、边界校验与限幅，不链接 FlashDB。
 真 Flash 断电、EX 04、b2 损坏回退、复位生效和 SKU 地址仍需上板验证。

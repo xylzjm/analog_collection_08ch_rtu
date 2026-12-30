@@ -1,13 +1,13 @@
 /**
  * @file modbus_ao.c
- * @brief Modbus RTU 从站活动对象：镜像、地址合成、写事务、存储。
+ * @brief Modbus RTU 从站活动对象：镜像、地址合成与写事务。
  *
- * 本 AO 拥有 Modbus 数据空间的类型化镜像、保持寄存器写事务和参数持久化；
+ * 本 AO 拥有 Modbus 数据空间的类型化镜像、保持寄存器写事务和协议路由；
  * modbus 核心在本 AO 的执行上下文中直接调用数据空间回调。reg_map 是它
- * 调用的纯线上映射。写事务遵循项目的原子性纪律——校验、带回读校验固化
- * 进 FlashDB 参数数据库、然后才更新镜像——固化成功的通道配置以
- * CONFIG_SET_SIG 发布。线上从站地址由已固化基址与组合根上电采样并注入的拨码码合成，
- * 运行期不访问 GPIO。
+ * 调用的纯线上映射。写事务遵循项目的原子性纪律——校验、带回读验证的同步
+ * 固化、然后才更新镜像——固化成功的通道配置以 CONFIG_SET_SIG 发布。参数
+ * 持久化由 param_store 拥有。线上从站地址由已固化基址与组合根上电采样并
+ * 注入的拨码码合成，运行期不访问 GPIO。
  */
 
 #include "modbus_ao.h"
@@ -16,9 +16,10 @@
 #include <string.h>
 
 #include "channel_cal.h"
+#include "config_validate.h"
 #include "elog.h"
-#include "flashdb.h"
 #include "float_util.h"
+#include "param_store.h"
 #include "reg_map.h"
 
 Q_DEFINE_THIS_MODULE("modbus_ao")
@@ -67,291 +68,8 @@ static uint16_t fault_word(const modbus_ao_t* me)
 }
 
 /*----------------------------------------------------------------------------*/
-/* 持久化                                                                     */
+/* 启动加载                                                                   */
 /*----------------------------------------------------------------------------*/
-
-/** @brief 一次同步保存的结果。 */
-typedef enum {
-    COMMIT_OK        = 0, /**< 回读等于请求值；已固化。 */
-    COMMIT_NO_CHANGE = 1, /**< 与快照同值；未触碰存储。 */
-    COMMIT_ERR       = -1 /**< 回读不一致；视为未固化。 */
-} commit_status_t;
-
-/** @brief 出厂默认通道配置：TC K 型，10 Hz。 */
-static const ch_config_t default_ch_cfg = {
-    (uint8_t)CH_TYPE_TC,   /**< type */
-    (uint8_t)CH_TC_TYPE_K, /**< tc_type */
-    2U,                    /**< rate_code：10 Hz */
-    0.0f,                  /**< linear_min（TC 不使用） */
-    0.0f,                  /**< linear_max（TC 不使用） */
-    0.0f,                  /**< offset */
-    1.0f,                  /**< gain */
-};
-
-/** @brief 出厂默认 Modbus 从站地址基址。 */
-static const uint16_t default_dev_addr = REG_MAP_DEFAULT_DEV_ADDR;
-
-/** @brief 出厂默认校准系数：32 B ch_cal_t，四槽 identity，无头字段。 */
-static const ch_cal_t default_ch_cal = {
-    {1.0f, 1.0f, 1.0f, 1.0f},
-    {0.0f, 0.0f, 0.0f, 0.0f},
-};
-
-Q_ASSERT_STATIC((REG_MAP_DEV_ADDR_MAX + BOARD_ADDR_SWITCH_CODE_MAX)
-                == MODBUS_SLAVE_ADDRESS_MAX);
-Q_ASSERT_STATIC((REG_MAP_DEFAULT_DEV_ADDR >= MODBUS_SLAVE_ADDRESS_MIN)
-                && (REG_MAP_DEFAULT_DEV_ADDR <= REG_MAP_DEV_ADDR_MAX));
-
-/** @brief FlashDB 数据库名（仅用于诊断）。 */
-#define PARAM_DB_NAME "param"
-
-/** @brief 唯一的参数数据库；归本模块所有，在构造函数中打开。 */
-static struct fdb_kvdb param_db;
-
-/**
- * @brief 默认参数表：键与默认内容的单一来源。
- *
- * 行类型为 fdb_default_kv_node，可被 fdb_kvdb_init() 直接使用。键集合
- * 始终是 8 位置的板级布局，即使实际装配通道更少，因此 SKU 变体保持相同
- * 的 KV 布局。行序为 cfg/ch0..7、dev/addr、cal/ch0..7；cal 预写 32 B ch_cal_t identity 默认，
- * 无头字段；加载失败由 load_cal() 回退 identity 并清除 cal_ok_mask 对应位。
- *
- * 厂商类型迫使节点字段非 const；内容本身仍为 const（.rodata）。初始化器
- * 中的强制转换是与厂商边界上的唯一妥协。数组从不会被写入：
- * fdb_kvdb_init() 在数据库生命周期内保留 kvs 指针，这也是数组为 static
- * 的原因。
- */
-static struct fdb_default_kv_node param_defaults[] = {
-#define X(pos) {(char*)"cfg/ch" #pos, (void*)&default_ch_cfg, sizeof(default_ch_cfg)},
-    BOARD_POSITIONS(X)
-#undef X
-        {(char*)"dev/addr", (void*)&default_dev_addr, sizeof(default_dev_addr)},
-#define X(pos) {(char*)"cal/ch" #pos, (void*)&default_ch_cal, sizeof(default_ch_cal)},
-    BOARD_POSITIONS(X)
-#undef X
-};
-
-/* 警戒：删除 dev/addr 行会让 key_addr() 越界。派生值对派生值：表结构行数
- * 无需手工维护。 */
-Q_ASSERT_STATIC((sizeof(param_defaults) / sizeof(param_defaults[0]))
-                == ((BOARD_POSITION_COUNT * 2U) + 1U));
-
-/** @brief 单条通道配置行的 KV 键。 */
-static const char* key_cfg(uint8_t ch)
-{
-    return param_defaults[ch].key;
-}
-
-/** @brief 设备地址基址行的 KV 键。 */
-static const char* key_addr(void)
-{
-    return param_defaults[BOARD_POSITION_COUNT].key;
-}
-
-/** @brief 单条通道校准记录的 KV 键；键名来自默认表的 cal 行。 */
-static const char* key_cal(uint8_t ch)
-{
-    return param_defaults[BOARD_POSITION_COUNT + 1U + ch].key;
-}
-
-/**
- * @brief 从参数数据库读取一个键的内容。
- *
- * 负责 fdb_blob 生命周期与 saved.len 契约：FlashDB 即使发生截断也会报告
- * 完整存储长度，0 表示键缺失或该键不可查找（含 CRC 校验失败）。
- * blob.saved.len 预先清零，因为 fdb_blob_make() 不触碰 saved 块。
- * 此处从不用默认值替代；load_cal() 对 false 统一按校准加载失败处理。
- *
- * @param key 以 NUL 结尾的键。
- * @param buf 目标缓冲区。
- * @param cap @p buf 的容量。
- * @param stored_len 接收完整存储长度（缺失或不可读时为 0）。
- * @return 键存在且可读时返回 true，否则返回 false。
- */
-static bool param_read(const char* key, void* buf, size_t cap, size_t* stored_len)
-{
-    struct fdb_blob blob;
-
-    blob.saved.len = 0U;
-    (void)fdb_kv_get_blob(&param_db, key, fdb_blob_make(&blob, buf, cap));
-    *stored_len = blob.saved.len;
-    return blob.saved.len != 0U;
-}
-
-/**
- * @brief 同步固化一个内容到参数数据库。
- *
- * 先写入，然后无条件回读；结果由回读比较决定，绝不由库返回码决定（后者
- * 只用于日志）。这里是“固化 = 写入后回读”的唯一实现处。
- *
- * @param key 以 NUL 结尾的键。
- * @param body 要存储的内容。
- * @param len 内容长度，单位字节。
- * @return 仅当存储字节与请求字节相等时返回 COMMIT_OK，否则返回
- *         COMMIT_ERR。
- * @note 内部调用内容只有通道配置、校准系数与地址基址，均不大于 32 B。
- */
-static commit_status_t param_commit(const char* key, const void* body, size_t len)
-{
-    uint8_t verify[sizeof(ch_cal_t)];
-    struct fdb_blob blob;
-    fdb_err_t st;
-    size_t stored_len;
-
-    st = fdb_kv_set_blob(&param_db, key, fdb_blob_make(&blob, body, len));
-    /* 供下面的日志行使用；宿主 elog 桩会把它们编译掉。只有回读决定结果。 */
-    (void)st;
-
-    if ( !param_read(key, verify, sizeof(verify), &stored_len)
-         || (stored_len != len)
-         || (memcmp(verify, body, len) != 0) ) {
-        elog_error("modbus_ao", "commit failed: %s (fdb %d, read back %u)",
-                   key, (int)st, (unsigned)stored_len);
-        return COMMIT_ERR;
-    }
-    elog_info("modbus_ao", "commit ok: %s (fdb %d)", key, (int)st);
-    return COMMIT_OK;
-}
-
-/**
- * @brief 校验一份配置并就地归一化。
- *
- * 校验与归一化是同一次操作，使语义相同的配置始终逐字节相等（save_cfg 中
- * 的变化检查依赖 memcmp）。契约记录在 ch_config_t 上。
- *
- * @param cfg 待校验的非空配置；仅在成功时写回。
- * @return 配置有效（且已归一化）时返回 true，必须拒绝时返回 false。
- *         返回 false 时入参保持不变。
- * @note 内部调用方均传入配置对象地址，不做空指针兜底。
- */
-static bool config_validate(ch_config_t* cfg)
-{
-    ch_config_t norm;
-
-    norm = *cfg;
-
-    if ( norm.type >= (uint8_t)CH_TYPE_MAX ) {
-        return false;
-    }
-
-    if ( norm.type == (uint8_t)CH_TYPE_TC ) {
-        if ( norm.tc_type > (uint8_t)CH_TC_TYPE_T ) {
-            return false;
-        }
-    } else {
-        norm.tc_type = CH_TC_TYPE_NONE;
-    }
-
-    if ( norm.rate_code > CH_CONFIG_RATE_CODE_MAX ) {
-        return false;
-    }
-
-    if ( !float_is_finite(norm.linear_min)
-         || !float_is_finite(norm.linear_max)
-         || !float_is_finite(norm.offset)
-         || !float_is_finite(norm.gain) ) {
-        return false;
-    }
-
-    if ( norm.type != (uint8_t)CH_TYPE_4_20MA
-         && norm.type != (uint8_t)CH_TYPE_0_10V ) {
-        norm.linear_min = 0.0f;
-        norm.linear_max = 0.0f;
-    }
-
-    *cfg = norm;
-    return true;
-}
-
-/** @brief 判断从站地址基址是否合法（1..240）。 */
-static bool addr_valid(uint16_t addr)
-{
-    return (addr >= MODBUS_SLAVE_ADDRESS_MIN) && (addr <= REG_MAP_DEV_ADDR_MAX);
-}
-
-/**
- * @brief 读取一个配置键并校验其内容。
- *
- * @return 键存在、长度符合预期且校验通过时返回 true。
- */
-static void load_cfg(modbus_ao_t* me, uint8_t ch)
-{
-    const char* key = key_cfg(ch);
-    ch_config_t cfg;
-    size_t len;
-
-    if ( !param_read(key, &cfg, sizeof(cfg), &len) ) {
-        elog_warn("modbus_ao", "load missing: %s", key);
-        return;
-    }
-    if ( len != sizeof(cfg) ) {
-        elog_warn("modbus_ao", "load size: %s (%u != %u)",
-                  key,
-                  (unsigned)len,
-                  (unsigned)sizeof(cfg));
-        return;
-    }
-    if ( !config_validate(&cfg) ) {
-        elog_warn("modbus_ao", "load invalid: %s", key);
-        return;
-    }
-    me->config.cfg[ch] = cfg;
-    me->config.cfg_ok_mask |= (uint8_t)(1U << ch);
-}
-
-/** @brief 读取 32 B ch_cal_t；失败回退恒等并清 cal_ok_mask 位，故障字 b2 随之置位。 */
-static void load_cal(modbus_ao_t* me,
-                     uint8_t ch)
-{
-    const char* key = key_cal(ch);
-    ch_cal_t cal;
-    size_t len;
-
-    if ( !param_read(key, &cal, sizeof(cal), &len) ) {
-        elog_warn("modbus_ao", "load missing: %s", key);
-        return;
-    }
-    if ( len != sizeof(cal) ) {
-        elog_warn("modbus_ao", "load size %s (%u != %u)",
-                  key,
-                  (unsigned)len,
-                  (unsigned)sizeof(cal));
-        return;
-    }
-    if ( !ch_cal_validate(&cal) ) {
-        elog_warn("modbus_ao", "load invalid: %s", key);
-        return;
-    }
-    me->config.cal[ch] = cal;
-    me->config.cal_ok_mask |= (uint8_t)(1U << ch);
-}
-
-/**
- * @brief 读取从站地址基址键并检查其范围。
- *
- * @param addr 接收存储的地址基址。
- * @return 键存在、长度符合预期且为 1..240 时返回 true。
- */
-static bool load_addr(modbus_ao_t* me, uint16_t* addr)
-{
-    const char* key = key_addr();
-    size_t len;
-
-    if ( !param_read(key, addr, sizeof(*addr), &len) ) {
-        elog_warn("modbus_ao", "load missing: %s", key);
-        return false;
-    }
-    if ( len != sizeof(*addr) ) {
-        elog_warn("modbus_ao", "load size: %s (%u != %u)", key,
-                  (unsigned)len, (unsigned)sizeof(*addr));
-        return false;
-    }
-    if ( !addr_valid(*addr) ) {
-        elog_warn("modbus_ao", "load range: %s (%u)", key, (unsigned)*addr);
-        return false;
-    }
-    return true;
-}
 
 /**
  * @brief 把所有键加载进镜像与变化检查基准。
@@ -371,97 +89,27 @@ static void load_all(modbus_ao_t* me)
         return;
     }
 
+    me->config.cfg_ok_mask = 0U;
+    me->config.cal_ok_mask = 0U;
     for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
-        me->config.cfg_ok_mask &= (uint8_t)~(1U << ch);
-        load_cfg(me, ch);
-        me->config.cal_ok_mask &= (uint8_t)~(1U << ch);
-        load_cal(me, ch);
+        uint8_t bit = (uint8_t)(1U << ch);
+
+        if ( param_store_load_cfg(ch, &me->config.cfg[ch]) ) {
+            me->config.cfg_ok_mask |= bit;
+        }
+        if ( param_store_load_cal(ch, &me->config.cal[ch]) ) {
+            me->config.cal_ok_mask |= bit;
+        }
         me->active_cal[ch] = me->config.cal[ch];
     }
 
     me->config.addr_ok = 0U;
-    if ( load_addr(me, &addr) ) {
+    if ( param_store_load_addr(&addr) ) {
         me->config.addr    = addr;
         me->config.addr_ok = 1U;
     } else {
         me->config.addr = REG_MAP_DEFAULT_DEV_ADDR;
     }
-}
-
-/**
- * @brief 同步持久化一个通道配置。
- *
- * 先检查有效标志并做镜像变化检查；标志无效或值有变化才走 param_commit()
- * （写入 + 回读），由其决定结果。
- *
- * @note 调用方经 reg_map_check() 已取得有效的已装配通道号。
- */
-static commit_status_t save_cfg(modbus_ao_t* me,
-                                uint8_t ch,
-                                const ch_config_t* cfg)
-{
-    if ( me->store.db_ok == 0U ) {
-        return COMMIT_ERR;
-    }
-
-    if ( ((me->config.cfg_ok_mask & (uint8_t)(1U << ch)) != 0U)
-         && (memcmp(&me->config.cfg[ch], cfg, sizeof(*cfg)) == 0) ) {
-        return COMMIT_NO_CHANGE;
-    }
-
-    if ( param_commit(key_cfg(ch), cfg, sizeof(*cfg)) != COMMIT_OK ) {
-        return COMMIT_ERR;
-    }
-
-    me->config.cfg[ch] = *cfg;
-    me->config.cfg_ok_mask |= (uint8_t)(1U << ch);
-    return COMMIT_OK;
-}
-
-/** @brief 固化 32 B ch_cal_t 并只更新 config.cal；cal_ok_mask 位为 0 时强制提交，成功置位。 */
-static commit_status_t save_cal(modbus_ao_t* me,
-                                uint8_t ch,
-                                const ch_cal_t* cal)
-{
-    if ( me->store.db_ok == 0U ) {
-        return COMMIT_ERR;
-    }
-    if ( ((me->config.cal_ok_mask & (uint8_t)(1U << ch)) != 0U)
-         && (memcmp(&me->config.cal[ch], cal, sizeof(*cal)) == 0) ) {
-        return COMMIT_NO_CHANGE;
-    }
-
-    if ( param_commit(key_cal(ch), cal, sizeof(*cal)) != COMMIT_OK ) {
-        return COMMIT_ERR;
-    }
-
-    me->config.cal[ch] = *cal;
-    me->config.cal_ok_mask |= (uint8_t)(1U << ch);
-    return COMMIT_OK;
-}
-
-/**
- * @brief 同步持久化从站地址基址；仅 addr_ok 有效且同值时免写。
- *
- * @note 调用方 holding_write() 已校验基址范围。
- */
-static commit_status_t save_addr(modbus_ao_t* me, uint16_t addr)
-{
-    if ( me->store.db_ok == 0U ) {
-        return COMMIT_ERR;
-    }
-
-    if ( (me->config.addr_ok != 0U) && (me->config.addr == addr) ) {
-        return COMMIT_NO_CHANGE;
-    }
-
-    if ( param_commit(key_addr(), &addr, sizeof(addr)) != COMMIT_OK ) {
-        return COMMIT_ERR;
-    }
-
-    me->config.addr    = addr;
-    me->config.addr_ok = 1U;
-    return COMMIT_OK;
 }
 
 /*----------------------------------------------------------------------------*/
@@ -578,25 +226,27 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
                                               uint16_t count,
                                               const uint8_t* buffer)
 {
-    commit_status_t st;
+    param_store_commit_t st;
 
     if ( span->kind == REG_SPAN_DEV ) {
         uint16_t addr_base = reg_map_dev_decode(buffer);
 
         /* 寄存器 80 与 KV 只保存基址；注入的拨码码在 address() 合成线上地址。 */
-        if ( !addr_valid(addr_base) ) {
+        if ( !config_addr_valid(addr_base) ) {
             return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
         }
 
-        st = save_addr(me, addr_base);
-        if ( st == COMMIT_ERR ) {
+        st = param_store_save_addr(addr_base, me->config.addr, me->config.addr_ok != 0U);
+        if ( st == PARAM_STORE_COMMIT_ERR ) {
             me->store.commit_failed = 1U;
             return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
         }
-        if ( st == COMMIT_OK ) {
+        if ( st == PARAM_STORE_COMMIT_OK ) {
+            me->config.addr         = addr_base;
+            me->config.addr_ok      = 1U;
             me->store.commit_failed = 0U;
         }
-        /* COMMIT_NO_CHANGE：有效镜像已持有请求的值。 */
+        /* PARAM_STORE_COMMIT_NO_CHANGE：有效镜像已持有请求的值。 */
         return MODBUS_SLAVE_EX_NONE;
     }
 
@@ -636,12 +286,17 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
             return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
         }
 
-        st = save_cal(me, ch, &cand);
-        if ( st == COMMIT_ERR ) {
+        st = param_store_save_cal(ch, &cand, &me->config.cal[ch],
+                                  (me->config.cal_ok_mask & (uint8_t)(1U << ch)) != 0U);
+        if ( st == PARAM_STORE_COMMIT_ERR ) {
             me->store.commit_failed = 1U;
             return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
         }
         me->store.commit_failed = 0U;
+        if ( st == PARAM_STORE_COMMIT_OK ) {
+            me->config.cal[ch] = cand;
+            me->config.cal_ok_mask |= (uint8_t)(1U << ch);
+        }
         return MODBUS_SLAVE_EX_NONE;
     }
 
@@ -649,6 +304,7 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
         uint16_t rel;
         uint8_t ch;
         uint16_t off;
+        uint8_t bit;
         uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
         ch_config_t cand;
 
@@ -658,6 +314,7 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
         }
         ch  = (uint8_t)(rel / REG_MAP_CH_CFG_LEN);
         off = (uint16_t)(rel % REG_MAP_CH_CFG_LEN);
+        bit = (uint8_t)(1U << ch);
         /* 读-改-写：任何单寄存器写入都能正确落位。 */
         reg_map_ch_encode(&me->config.cfg[ch], block);
         memcpy(&block[2U * off], buffer, 2U * count);
@@ -666,16 +323,19 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
             return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
         }
 
-        st = save_cfg(me, ch, &cand);
-        if ( st == COMMIT_ERR ) {
+        st = param_store_save_cfg(ch, &cand, &me->config.cfg[ch],
+                                  (me->config.cfg_ok_mask & (uint8_t)(1U << ch)) != 0U);
+        if ( st == PARAM_STORE_COMMIT_ERR ) {
             me->store.commit_failed = 1U;
             return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
         }
-        if ( st == COMMIT_OK ) {
+        if ( st == PARAM_STORE_COMMIT_OK ) {
+            me->config.cfg[ch] = cand;
+            me->config.cfg_ok_mask |= bit;
             me->store.commit_failed = 0U;
-            me->config.applied_mask &= (uint8_t)~(1U << ch);
+            me->config.applied_mask &= (uint8_t)~bit;
             publish_cfg(me, ch, &cand);
-        } else if ( (me->config.applied_mask & (uint8_t)(1U << ch)) == 0U ) {
+        } else if ( (me->config.applied_mask & bit) == 0U ) {
             /* 已持久化，但通道尚未接受：同值重写即重试触发。 */
             publish_cfg(me, ch, &cand);
         }
@@ -768,8 +428,8 @@ static uint8_t address(void* ctx)
     const modbus_ao_t* me = (const modbus_ao_t*)ctx;
     uint16_t base         = me->config.addr;
 
-    if ( !addr_valid(base) ) {
-        base = default_dev_addr;
+    if ( !config_addr_valid(base) ) {
+        base = REG_MAP_DEFAULT_DEV_ADDR;
     }
 
     return (uint8_t)(base + (uint16_t)me->dip_code);
@@ -782,8 +442,8 @@ static uint8_t address(void* ctx)
 /**
  * @brief 发布 CONFIG_SET_SIG；cfg 为新配置，cal 固定取本次启动 active_cal。
  *
- * 启动加载与保持寄存器写流水线都使用它；save_cal() 不更新 active_cal，
- * 因此普通改配、同值重试不会让新校准系数提前生效。
+ * 启动加载与保持寄存器写流水线都使用它；param_store_save_cal() 不更新
+ * active_cal，因此普通改配、同值重试不会让新校准系数提前生效。
  */
 static void publish_cfg(modbus_ao_t* me,
                         uint8_t ch,
@@ -877,8 +537,6 @@ void modbus_ao_ctor(modbus_ao_t* me,
     uint8_t ch;
     modbus_slave_config_t config;
     modbus_slave_port_event_t ev;
-    struct fdb_default_kv factory;
-    fdb_err_t st;
 
     /* 两半都必需：从站核心在本步构建。 */
     Q_ASSERT(slave != NULL);
@@ -913,18 +571,9 @@ void modbus_ao_ctor(modbus_ao_t* me,
         me->telemetry.status[ch]   = (uint16_t)CH_STATUS_UNCONFIGURED;
     }
 
-    /* 参数数据库在此打开（FlashDB 在 _fdb_init_ex 内自行初始化 FAL，故
-     * 无需显式 fal_init()）；加载在初始转换中执行。default_kv 包装是栈上
-     * 临时变量：厂商按值复制，只保留 kvs 指针。 */
-    factory.kvs = param_defaults;
-    factory.num = sizeof(param_defaults) / sizeof(param_defaults[0]);
-    st          = fdb_kvdb_init(&param_db, PARAM_DB_NAME, BOARD_PARAM_PARTITION,
-                                &factory, NULL);
-    if ( st != FDB_NO_ERR ) {
-        elog_error("modbus_ao", "fdb kvdb init failed (fdb %d)", (int)st);
-    } else {
-        me->store.db_ok = 1U;
-    }
+    /* 参数数据库在此打开，加载在初始转换中执行；
+     * 打开失败由 param_store 记录日志。 */
+    me->store.db_ok = param_store_open() ? 1U : 0U;
 
     /* 本模块拥有配置中的回调与身份半边；核心会复制该表，实例内的副本
      * 才是生效的那份。 */

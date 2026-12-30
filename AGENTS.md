@@ -104,13 +104,17 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
   `channel_filter.h`；`do_sample()` 内先滤码值，`analog_input_convert()` 经 `ops->convert`
   完成 raw→M→工厂 k/b→工程量，`context.gain/offset` 承载工厂 k/b，恒等 1/0。AO 随后施加
   用户 cfg.gain/cfg.offset 并检查有限，M 由纯 `analog_input_convert_frontend()` 单独计算；
-  失败发布状态 8，不发布 Inf/NaN 成功结果；改配复位窗口并重算 α）。每个 AO 一个文件，QP/C
+  失败发布状态 8，不发布 Inf/NaN 成功结果；改配复位窗口并重算 α）、`config_validate`
+  （`app/config_validate.*`，配置校验+归一化与从站基址校验）。每个 AO 一个文件，QP/C
   示例风格：`app/channel_ao.*`、`app/cold_junction_ao.*`、`app/modbus_ao.*`；
-  `app/app.h` 存放共享词汇（`ch_config_t`、信号、事件负载）。QV 是协作式的：
+  `app/app.h` 存放共享词汇（`ch_config_t`、信号、事件负载）。非纯的持久化模块
+  `param_store`（`app/param_store.*`，持有 FlashDB 参数库与 KV 读写回读）也单列成对文件，
+  不参与事件通信；“一文件一 AO”只约束活动对象。QV 是协作式的：
   活动对象之间永不抢占；ISR 只向各自的队列投递事件。SysTick（1 ms）是 QP 时间事件
   和 `board_tick_get()` 的唯一节拍源。
 - AoModbus 拥有带类型的 Modbus 镜像、保持寄存器写事务（校验 -> 带回读验证的同步
-  提交 -> 镜像 -> 发布）以及持久化。镜像本身就是变更检查快照（没有独立的快照）。
+  提交 -> 镜像 -> 发布）、从站组装、地址合成与故障字；持久化委托 `param_store`，边界校验
+  委托 `config_validate`/`ch_cal_validate`。镜像本身就是变更检查快照（没有独立的快照）。
   线上从站地址 = `dev/addr` 基址（1..240）+ 组合根上电采样并锁存的 3 位拨码码（0..7）；寄存器 80
   与 KV 只保存基址。`main()` 在 `board_init()` 返回后调用 `dip_switch_read()` 一次，将 0..7 的
   `dip_code` 注入 `modbus_ao_ctor()`，采样失败传 0；AO 只保存该值，`address()` 直接用
@@ -135,10 +139,17 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
   CONFIG_SET 固定携带 active_cal，普通改配和同值重试也不得提前生效，复位/重新上电才换为新值。
   cfg/addr 只有实际固化成功才清 b1，同值免写 EX 00 不清。限幅与损坏语义以
   `docs/manual/modbus_registers.md` 为准。
-- 持久化直接在 `modbus_ao.c` 中使用 FlashDB
-  （`fdb_kvdb_init`/`fdb_kv_get_blob`/`fdb_kv_set_blob`/`fdb_blob_make`；
-  `modbus_ao.c` 是唯一包含 `flashdb.h` 的生产编译单元）。KV schema（键
-  `cfg/ch0..7`/`dev/addr`/`cal/ch0..7`、`fdb_default_kv_node` 行）就在同一个文件里；
+- 持久化由 `app/param_store.*` 承担，它是唯一包含 `flashdb.h` 的生产编译单元，拥有
+  `fdb_kvdb` 单实例、KV schema（键 `cfg/ch0..7`/`dev/addr`/`cal/ch0..7`、`param_defaults`
+  默认表共 17 行）与 `param_read`/`param_commit`（写后无条件回读 + 长度/memcmp）。公开
+  `param_store_open()`、`param_store_load_cfg/load_cal/load_addr` 与
+  `param_store_save_cfg/save_cal/save_addr`（返回 `PARAM_STORE_COMMIT_OK/NO_CHANGE/ERR`）；
+  它只做存储、加载值校验与回读验证，不更新 AO 镜像：保存路径不重复写事务已做的校验
+  （收 `current/current_ok` 镜像快照做同值免写），加载路径在键边界复用
+  `config_validate`/`ch_cal_validate`/`config_addr_valid`，日志仍用 `modbus_ao`
+  标签。`modbus_ao.c` 不再包含 FlashDB 代码/头文件，只保留镜像、写事务（`holding_write()`
+  调 `config_validate`/`config_addr_valid` 与 `param_store_save_*` 后更新镜像）、启动加载
+  （`load_all()` 调 `param_store_load_*` 并维护 mask/active_cal）、事件、从站、地址与故障字。
   cal 随 cfg/dev 进入默认表并预写 identity，KV 值直接为 32 B `ch_cal_t`，无头字段。持久化
   写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`/`caltest`）在目标板上覆盖，但不模拟
   真 Flash 写失败/掉电，也不覆盖寄存器 80、地址加载故障恢复或拨码采样失败回退；
@@ -168,13 +179,16 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 - 日志分层（用户定）：L1 结果层进生产固件——`channel_ao` 只允许配置生效/失败、
   量程变更、通道故障进入/清除/切换等关键事件（tag `channel_ao`）；
   `cold_junction_ao` 只允许传感器读失败/连续失败无效/恢复三点（tag
-  `cold_junction_ao`）；`modbus_ao` 维持既有日志。严禁在采样路径输出采样值、
+  `cold_junction_ao`）；`modbus_ao` 维持既有日志，持久化日志仍用 `modbus_ao` 标签
+  （`param_store` 沿用该标签，不新增标签）。严禁在采样路径输出采样值、
   滤波中间量或统计窗等观测类日志。L2 状态机轨迹层仅 `app_test` 编译（虚表三通
   钩子）。未经用户明示不得新增观测类日志。
-- 参数数据库由 `modbus_ao.c` 拥有。它在单步的 `modbus_ao_ctor()` 中用
-  `fdb_kvdb_init()` 打开（在 `QActive_start()`/`QF_run()` 之前）；`main.c` 只移交
+- 参数数据库由 `app/param_store.c` 拥有。它在单步的 `modbus_ao_ctor()` 中经
+  `param_store_open()`（内部 `fdb_kvdb_init()`）打开，时点仍在
+  `QActive_start()`/`QF_run()` 之前；`main.c` 只移交
   板级从站存储、平台半配置与上电采样的 `dip_code`。打开失败会让 `store.db_ok = 0`（故障字 b3），之后
-  每次提交都以 EX 04 安全失败。cal/ch0..7 默认表预写 identity；缺键、CRC 坏键及可读损坏均
+  每次提交都以 EX 04 安全失败。cal/ch0..7 默认表（`param_defaults`）预写 identity；
+  缺键、CRC 坏键及可读损坏均
   回退 identity 并清 `cal_ok_mask` 对应位，成功重写置位。现有 FlashDB 无法区分 CRC 坏键与真正缺键，
   二者同走不可查找路径但均置 b2，详见 `docs/ao/modbus_ao.md`。
 - 临界区只能通过 `board_critical_enter()` / `board_critical_exit()`
@@ -204,8 +218,9 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 - 依赖 IEEE 有序比较判断 NaN/Inf 的代码，在未重新论证比较语义、编译选项和错误码前，
   不得启用 fast-math/finite-math 优化。
 - 若违反不变量必须产生产品定义的异常码或安全降级，则保留实际边界的处理，不能为了减少
-  检查而删除恢复路径、故障位或必要日志。例如 `holding_write()` 已校验地址基址范围时，
-  `save_addr()` 不再重复 `addr_valid()`，但仍保留数据库不可用时的 EX 04 路径。
+  检查而删除恢复路径、故障位或必要日志。例如 AO 的 `holding_write()` 已用
+  `config_addr_valid()` 校验地址基址范围时，`param_store_save_addr()` 不再重复基址校验，
+  但仍保留数据库不可用时由写事务回 EX 04 的路径。
 - 影响协议可达性的最终出口安全兜底必须保留：地址回调保证线上地址为 1..247，组合根拨码采样
   失败按码 0、非法基址或加载失败按设计回退，b2/b3 与 SKU 掩码语义不变；公共 API 已承诺的
   NULL/越界返回值及 KV 读入校验也不得删除。
@@ -228,7 +243,7 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
    （`-MMD -MP` 依赖文件按时间戳失效）：每个测试只编译自己的测试 TU 并链接共享
    对象。改脚本的编译选项、包含路径或 Extra 后必须 `-Clean`：缓存键不含编译选项，
    旧对象/旧 exe 不会自动失效，不清理会假通过。
-   - 分层含义：`fast` 是全部 5 个纯逻辑可执行，也是日常门禁；`full` 当前与
+   - 分层含义：`fast` 是全部 6 个纯逻辑可执行，也是日常门禁；`full` 当前与
      `fast` 等价（保留该参数以兼容既有调用）。
    - 触发表（多域取并集；拿不准一律 `full`）：
 
@@ -237,8 +252,9 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
      | `app/reg_map.*` | `-Suite fast`（`test_reg_map`） |
      | `app/channel_cal.*` | `-Suite fast`（`test_channel_cal`） |
      | `app/channel_filter.*` | `-Suite fast`（`test_channel_filter`＋`test_channel_filter_disabled`） |
+     | `app/config_validate.*` | `-Suite fast`（`test_config_validate`） |
      | `board/inc/analog_input_convert.h`、`../library` 的 analog_input_math | `-Suite fast`（`test_analog_input_convert`） |
-     | `app/**` 其余（AO、`app.h`、`main.c`） | EIDE 对应 target（`prod`/`app_test`）rebuild＋上板验证；宿主无覆盖 |
+     | `app/**` 其余（AO、`app.h`、`main.c`、不进宿主的 `param_store` 等） | EIDE 对应 target（`prod`/`app_test`）rebuild＋上板验证；宿主无覆盖 |
      | `board/inc`、`board/src/**`、`board/ports/**`（含 `board_config.h`） | EIDE 相关 target rebuild＋上板验证；宿主无覆盖 |
      | `board_test/**` | EIDE `board_test` target rebuild＋上板验证（见 `board_test/README.md`） |
      | `app_test/**` | EIDE `app_test` target rebuild＋上板验证（见 `app_test/README.md`） |
@@ -251,14 +267,15 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
    - 一句话纪律：只改纯逻辑模块 → `-Suite fast`；改测试装置/发版/拿不准 →
      `-Suite full`；涉及 `app/`、`board/`、`board_test/`、`app_test/` → 对应 target
      rebuild＋上板验证（宿主无覆盖）；只改文档/生成代码 → 按上表处理。
-   - 宿主只有 5 个纯逻辑可执行，全部位于 `tests/`（扁平），均归属 `fast`：
-     `test_reg_map`（纯映射与工厂跨度/编解码）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、
+   - 宿主只有 6 个纯逻辑可执行，全部位于 `tests/`（扁平），均归属 `fast`：
+     `test_reg_map`（纯映射与工厂跨度/编解码）、`test_config_validate`（`config_validate`
+     的配置校验+归一化与从站基址校验，含失败不改入参）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、
      `test_analog_input_convert`
      （`board/inc/analog_input_convert.h` 中仅头文件的纯数学转换公式与 `corrected`
      分派，对照手工推导的电气锚点，不链接 QP，不含板级编译单元）、`test_channel_filter`（`channel_filter`
      纯模块：毛刺抹除、阶跃落定、α 边界、量化界、复位重填、仿射交换性）、
      `test_channel_filter_disabled`（同一源以 `-DCHANNEL_FILTER_ENABLE=0` 编译的
-     直通变体）。`tests/` 只链接纯逻辑源码，不再有 QP 宿主端口、设备假件或
+     直通变体）。`tests/` 只链接纯逻辑源码，不链接 `param_store`（FlashDB），也不再有 QP 宿主端口、设备假件或
      FlashDB 桩；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
    - 板上测试固件两个：`board_test/`（驱动层 RTT 命令树，六个用例，手册
      `board_test/README.md`）与 `app_test/`（应用层逐 AO 隔离状态机测试，手册

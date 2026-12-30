@@ -67,7 +67,7 @@ static uint32_t float_to_bits(float value)
 static void test_roundtrip(void)
 {
     /* 已归一化的输入：decode(encode(x)) 必须逐字节复现 x
-     *（语义归一化在 modbus_ao.c 中运行）。 */
+     *（语义归一化在 config_validate.c 中运行）。 */
     static const ch_config_t cases[] = {
         {(uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_K, 2U, 0.0f, 0.0f, 0.0f, 1.0f},
         {(uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_B, 12U, 0.0f, 0.0f, 0.125f, 0.99f},
@@ -200,8 +200,8 @@ static void test_codec_words(void)
 /**
  * @brief 在一个已编码块上覆盖一个寄存器，并解码结果。
  *
- * 复刻写流水线的机械步骤：编码当前值、覆盖帧、解码整块。语义校验在
- * modbus_ao.c 中运行，由板上 app_test 覆盖。
+ * 复刻写流水线的机械步骤：编码当前值、覆盖帧、解码整块。语义校验由
+ * config_validate() 执行；此处只验证布局，写流水线由板上 app_test 覆盖。
  */
 static void merge_word(const ch_config_t* base,
                        uint16_t reg_off,

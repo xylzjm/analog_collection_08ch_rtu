@@ -3,12 +3,12 @@
 
 /**
  * @file modbus_ao.h
- * @brief Modbus RTU 从站活动对象：路由、镜像、地址合成与持久化。
+ * @brief Modbus RTU 从站活动对象：路由、镜像与地址合成。
  *
- * AoModbus 拥有数据空间的类型化镜像、保持寄存器写事务（校验、带回读校验
- * 的同步固化，然后更新镜像）以及 FlashDB 参数数据库中的参数持久化。线上
- * 从站地址由已固化的地址基址与组合根上电采样并注入的拨码码合成。
- * reg_map 是它调用的纯线上映射。参见 docs/ao/modbus_ao.md。
+ * AoModbus 拥有数据空间的类型化镜像、保持寄存器写事务（校验、带回读验证
+ * 的同步固化，然后更新镜像）、协议路由与地址合成。FlashDB 参数数据库与参数
+ * 持久化由 param_store 拥有。线上从站地址由已固化的地址基址与组合根上电采样
+ * 并注入的拨码码合成。reg_map 是它调用的纯线上映射。参见 docs/ao/modbus_ao.md。
  */
 
 #include "app.h"
@@ -56,7 +56,7 @@ typedef struct {
     uint16_t hb_ctr;         /**< 自上次水位上报以来的 CJC 心跳数。 */
 } modbus_ao_diag_t;
 
-/** @brief AoModbus 活动对象：协议路由、镜像与持久化。 */
+/** @brief AoModbus 活动对象：协议路由、镜像与地址合成。 */
 typedef struct {
     QActive super;                            /**< 活动对象基类。 */
     modbus_slave_t* slave;                    /**< 从站核心；在构造函数中构建。 */
@@ -73,8 +73,8 @@ typedef struct {
 /**
  * @brief 一步构造 Modbus 活动对象及其从站核心。
  *
- * 参数数据库在本次调用内打开（在 QActive_start() 与 QF_run() 之前）；
- * 打开失败会使 `store.db_ok` = 0（故障 b3），此后每次固化都安全失败。
+ * 参数数据库经 param_store_open() 在本次调用内打开（在 QActive_start() 与 QF_run()
+ * 之前）；打开失败会使 `store.db_ok` = 0（故障 b3），此后每次固化都安全失败。
  *
  * @param me 调用者拥有的存储。
  * @param slave 调用者拥有的从站存储（板级静态实例）；必需。

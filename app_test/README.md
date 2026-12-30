@@ -108,7 +108,7 @@ exit channel_ao_test
 
 ## modbus_ao_test —— AoModbus
 
-进入上下文时构造 `AoModbus`（打开 FlashDB 参数库、启动从站核心）并只启动该 AO。
+进入上下文时构造 `AoModbus`（经 `param_store_open()` 打开 FlashDB 参数库、启动从站核心）并只启动该 AO。
 每次 `enter` 都调用 `dip_switch_read(dip_switch_board_get_device(), &dip_raw)` 重新采样拨码，
 失败按码 0，再把 `dip_code` 传入 `modbus_ao_ctor()`；AO 只保存该值，不访问 GPIO。
 `board_init()` 在 `i2c_soft_probe` 后、`analog_input_board_ctor_all()` 前构造拨码驱动，
@@ -184,9 +184,10 @@ AoChannel 的“状态非 0 ⇔ 工程值与 M 均为 NaN”仍需在完整应�
 `caltest` 只直接检查 `active_cal` 未随校准写入改变，不能自动复位或观察完整 AoChannel 的换算输出。
 完整应用固件的上板用例为：记录原 k/b 与工程值 → 解锁并写入非恒等的合法系数 → 改普通配置
 （如采样速率或用户 gain）→ 确认未复位时仍按旧 k/b 换算 → 复位 → 确认新 k/b 生效；
-另验证原配置同值重试也不会提前使用新系数。代码路径为：`save_cal()` 只更新 `config.cal[]`
-维护镜像，`publish_cfg()` 的 CONFIG_SET 固定携带 `active_cal[]`；启动 `load_all()` 才把新加载值
-同时放入 `config.cal[]` 与 `active_cal[]`。
+另验证原配置同值重试也不会提前使用新系数。代码路径为：AoModbus 的校准写事务只更新
+`config.cal[]` 维护镜像（固化经 `param_store_save_cal()`），`publish_cfg()` 的 CONFIG_SET
+固定携带 `active_cal[]`；启动 `load_all()`（留在 AoModbus，内部经
+`param_store_load_cal()` 读入）才把新加载值同时放入 `config.cal[]` 与 `active_cal[]`。
 
 测试步骤与预期输出样例（逐行输入，待上一条输出/轨迹返回后再发下一条）：
 

@@ -75,6 +75,13 @@ $tests = @(
         Extra = @()
     },
     @{
+        Name = 'test_config_validate'
+        Suite = 'fast'
+        Sources = @('tests/test_config_validate.c',
+                    'app/config_validate.c')
+        Extra = @()
+    },
+    @{
         Name = 'test_channel_filter'
         Suite = 'fast'
         Sources = @('tests/test_channel_filter.c',
