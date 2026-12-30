@@ -81,7 +81,7 @@ ch0: started state=unconfigured
 
 ```text
 ch0:CFG@unconfigured
-I/channel_ao      ch0: config applied type=0->3 tc=255->255 rate=0->2 linear_min_milli=0->0 linear_max_milli=0->10000
+I/channel_ao      ch0: config applied type=0->3 tc=255->255 rate=0->2 linear_min=0.00000->0.00000 linear_max=0.00000->10.00000
 ch0:APPLY:unconfigured->settling
 ch0:SETTLE:settling->measuring
 ch0:SAMPLE@measuring

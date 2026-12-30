@@ -315,7 +315,7 @@ Checking/Broken 派发对应事件或 entry 时发生；Working 收到改配先�
 | 事件 | 级别 | 格式串 | 触发与防刷屏语义 |
 | --- | --- | --- | --- |
 | 配置应用失败 | error | `ch%u: config apply failed type=%u tc=%u rate=%u (status=%d)` | `apply_pending()` 中 `analog_input_configure()` 返回非 OK；通道保持 Unconfigured 等待下一次写配置，无自动重试 |
-| 配置生效 | info | `ch%u: config applied type=%u->%u tc=%u->%u rate=%u->%u linear_min_milli=%d->%d linear_max_milli=%d->%d` | 每次 `configure()` 成功并更新 cfg 后必打一条（含同值重写与重试重发）；5 个字段一律为应用前快照到生效配置的 old->new，量程变化在行内看字段差异；offset/gain 不入日志 |
+| 配置生效 | info | `ch%u: config applied type=%u->%u tc=%u->%u rate=%u->%u linear_min=%.5f->%.5f linear_max=%.5f->%.5f` | 每次 `configure()` 成功并更新 cfg 后必打一条（含同值重写与重试重发）；5 个字段一律为应用前快照到生效配置的 old->new，线性上下限以浮点五位小数 old->new 输出，量程变化在行内看字段差异；offset/gain 不入日志 |
 | 故障进入 | warn | `ch%u: fault entered: %s` | `fault_status` 边沿：上次记录为 0（`CH_STATUS_OK`）、新状态非 0 |
 | 故障清除 | info | `ch%u: fault cleared: %s` | 上次记录非 0、新状态回到 0 |
 | 故障切换 | warn | `ch%u: fault changed: %s -> %s` | 上次记录与新状态均非 0 且不同 |

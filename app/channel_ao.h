@@ -33,22 +33,22 @@ extern "C" {
 
 /** @brief AoChannel 活动对象。 */
 typedef struct {
-    QActive super;         /**< 活动对象基类。 */
-    QTimeEvt te_sample;    /**< 采样周期定时器。 */
-    QTimeEvt te_settle;    /**< 稳定/检查期限定时器。 */
-    QTimeEvt te_break;     /**< 断线窗口/重检定时器。 */
-    analog_input_t* input; /**< 板级通道对象（借用）。 */
-    ch_config_t cfg;       /**< 生效配置。 */
-    ch_cal_t cal;          /**< 当前工厂系数；只在 CONFIG_SET_SIG 时复制。 */
-    ch_config_t pending;   /**< 等待 APPLY_SIG 的配置。 */
-    channel_filter_t filt; /**< 码值软件滤波状态（中值-3 + EMA）。 */
-    float cjc_temp;        /**< 缓存的冷端温度。 */
-    uint32_t settle_ms;    /**< 下一次进入 Settling 的延迟。 */
-    uint8_t cjc_valid;     /**< 缓存的冷端有效性。 */
-    uint8_t wire;          /**< 最近一次检查的 analog_input_wire_status_t。 */
-    uint8_t ch;            /**< 通道索引，0 基（0..COUNT-1）；与事件载荷和
-                                镜像/KV 存储同基。 */
-    uint16_t fault_status; /**< 最近一次记录日志的通道状态码。 */
+    QActive super;                   /**< 活动对象基类。 */
+    QTimeEvt te_sample;              /**< 采样周期定时器。 */
+    QTimeEvt te_settle;              /**< 稳定/检查期限定时器。 */
+    QTimeEvt te_break;               /**< 断线窗口/重检定时器。 */
+    analog_input_t* input;           /**< 板级通道对象（借用）。 */
+    ch_config_t cfg;                 /**< 生效配置。 */
+    ch_cal_t cal;                    /**< 当前工厂系数；只在 CONFIG_SET_SIG 时复制。 */
+    ch_config_t pending;             /**< 等待 APPLY_SIG 的配置。 */
+    channel_filter_t filt;           /**< 码值软件滤波状态（中值-3 + EMA）。 */
+    float cjc_temp;                  /**< 缓存的冷端温度。 */
+    uint32_t settle_ms;              /**< 下一次进入 Settling 的延迟。 */
+    uint8_t cjc_valid;               /**< 缓存的冷端有效性。 */
+    analog_input_wire_status_t wire; /**< 最近一次检查的断线结果。 */
+    uint8_t ch;                      /**< 通道索引，0 基（0..COUNT-1）；与事件载荷和
+                                          镜像/KV 存储同基。 */
+    ch_status_t fault_status;        /**< 最近一次记录日志的通道状态码。 */
 } channel_ao_t;
 
 /**

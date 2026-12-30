@@ -64,8 +64,9 @@ static QState channel_ao_measuring(channel_ao_t* const me, QEvt const* const e);
  */
 static bool detectable(const channel_ao_t* me)
 {
-    return (me->cfg.type == (uint8_t)CH_TYPE_TC)
-           || (me->cfg.type == (uint8_t)CH_TYPE_PT100);
+    ch_type_t type = (ch_type_t)me->cfg.type;
+
+    return (type == CH_TYPE_TC) || (type == CH_TYPE_PT100);
 }
 
 /**
@@ -77,36 +78,36 @@ static bool detectable(const channel_ao_t* me)
  *         3/4，断回流线返回 5，泛型断激励线兜底返回 3；PT100 不可分辨
  *         断线（前端契约违约）、不可检测的类型或未知断线码返回 7。
  */
-static uint16_t wire_status_code(uint8_t cfg_type,
-                                 uint8_t wire_status)
+static ch_status_t wire_status_code(ch_type_t cfg_type,
+                                    analog_input_wire_status_t wire_status)
 {
-    if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_NORMAL ) {
-        return (uint16_t)CH_STATUS_OK;
+    if ( wire_status == ANALOG_INPUT_WIRE_NORMAL ) {
+        return CH_STATUS_OK;
     }
 
-    if ( cfg_type == (uint8_t)CH_TYPE_TC ) {
+    if ( cfg_type == CH_TYPE_TC ) {
         /* 热电偶回路无法报告是哪根线开路。 */
-        return (uint16_t)CH_STATUS_TC_BREAK;
+        return CH_STATUS_TC_BREAK;
     }
 
-    if ( cfg_type == (uint8_t)CH_TYPE_PT100 ) {
-        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_LEAD_P ) {
-            return (uint16_t)CH_STATUS_RTD_LEAD_P_BREAK;
+    if ( cfg_type == CH_TYPE_PT100 ) {
+        if ( wire_status == ANALOG_INPUT_WIRE_BROKEN_LEAD_P ) {
+            return CH_STATUS_RTD_LEAD_P_BREAK;
         }
-        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_LEAD_N ) {
-            return (uint16_t)CH_STATUS_RTD_LEAD_N_BREAK;
+        if ( wire_status == ANALOG_INPUT_WIRE_BROKEN_LEAD_N ) {
+            return CH_STATUS_RTD_LEAD_N_BREAK;
         }
-        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_RETURN ) {
-            return (uint16_t)CH_STATUS_RTD_RETURN_BREAK;
+        if ( wire_status == ANALOG_INPUT_WIRE_BROKEN_RETURN ) {
+            return CH_STATUS_RTD_RETURN_BREAK;
         }
-        if ( wire_status == (uint8_t)ANALOG_INPUT_WIRE_BROKEN_LEAD ) {
+        if ( wire_status == ANALOG_INPUT_WIRE_BROKEN_LEAD ) {
             /* 泛型激励线断（未区分 P/N）按 P 相兜底。 */
-            return (uint16_t)CH_STATUS_RTD_LEAD_P_BREAK;
+            return CH_STATUS_RTD_LEAD_P_BREAK;
         }
     }
 
     /* PT100 不可分辨断线或不可检测类型：前端契约违约。 */
-    return (uint16_t)CH_STATUS_HW_ERROR;
+    return CH_STATUS_HW_ERROR;
 }
 
 /** @brief 速率码对应的采样速率，单位毫赫兹（无效码返回 0）。 */
@@ -134,7 +135,7 @@ static uint32_t rate_ticks(uint16_t code)
 }
 
 /** @brief 通道状态码的可读名（仅用于 L1 结果层日志）。 */
-static char const* status_label(uint16_t status)
+static char const* status_label(ch_status_t status)
 {
     switch ( status ) {
         case CH_STATUS_OK:               return "ok";
@@ -150,22 +151,16 @@ static char const* status_label(uint16_t status)
     }
 }
 
-/** @brief 浮点量程转换为毫单位整数，供日志避免浮点格式化。 */
-static int to_milli(float value)
-{
-    return (int)((value * 1000.0f) + ((value >= 0.0f) ? 0.5f : -0.5f));
-}
-
 /** @brief 仅在通道状态码变化时记录故障进入、退出或切换。 */
-static void log_status_transition(channel_ao_t* me, uint16_t status)
+static void log_status_transition(channel_ao_t* me, ch_status_t status)
 {
     if ( status == me->fault_status ) {
         return;
     }
-    if ( status == (uint16_t)CH_STATUS_OK ) {
+    if ( status == CH_STATUS_OK ) {
         elog_info("channel_ao", "ch%u: fault cleared: %s", (unsigned)me->ch,
                   status_label(me->fault_status));
-    } else if ( me->fault_status == (uint16_t)CH_STATUS_OK ) {
+    } else if ( me->fault_status == CH_STATUS_OK ) {
         elog_warn("channel_ao", "ch%u: fault entered: %s", (unsigned)me->ch,
                   status_label(status));
     } else {
@@ -182,22 +177,25 @@ static void log_status_transition(channel_ao_t* me, uint16_t status)
 static void publish(channel_ao_t* me,
                     float value,
                     float frontend,
-                    uint16_t status)
+                    ch_status_t status)
 {
     measure_evt_t* evt;
+    bool ok = (status == CH_STATUS_OK);
 
     log_status_transition(me, status);
     evt = Q_NEW(measure_evt_t, MEASURE_SIG);
 
     evt->ch       = me->ch;
-    evt->value    = (status == (uint16_t)CH_STATUS_OK)
-                        ? value
-                        : float_quiet_nan();
-    evt->frontend = (status == (uint16_t)CH_STATUS_OK)
-                        ? frontend
-                        : float_quiet_nan();
-    evt->status   = status;
+    evt->value    = ok ? value : float_quiet_nan();
+    evt->frontend = ok ? frontend : float_quiet_nan();
+    evt->status   = (uint16_t)status;
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
+}
+
+/** @brief 发布故障状态；测量值与前端量由 publish() 统一填规范 NaN。 */
+static void publish_fault(channel_ao_t* me, ch_status_t status)
+{
+    publish(me, 0.0f, 0.0f, status);
 }
 
 /**
@@ -224,7 +222,7 @@ static void start_detection(channel_ao_t* me)
 
     st = analog_input_enable_break_detection(me->input, &delay);
     if ( st != ANALOG_INPUT_OK ) {
-        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+        publish_fault(me, CH_STATUS_HW_ERROR);
         publish_applied(me, 0U);
         QACTIVE_POST(Q_ACTIVE_UPCAST(me), &detectAbortEvt,
                      Q_ACTIVE_UPCAST(me));
@@ -240,60 +238,79 @@ static void do_sample(channel_ao_t* me)
 {
     analog_input_conversion_context_t ctx;
     analog_input_status_t st;
+    int32_t raw;
     int32_t code;
     float frontend;
     float result;
     float value;
-    uint8_t cal_slot;
+    ch_type_t type;
+    ch_type_t cal_slot;
 
-    if ( me->wire != (uint8_t)ANALOG_INPUT_WIRE_NORMAL ) {
+    if ( me->wire != ANALOG_INPUT_WIRE_NORMAL ) {
         /* 断线判定维持到下一次检查；发布口按状态置 NaN。 */
-        publish(me, 0.0f, 0.0f, wire_status_code(me->cfg.type, me->wire));
+        publish_fault(me, wire_status_code((ch_type_t)me->cfg.type, me->wire));
         return;
     }
 
-    st = analog_input_read_sample(me->input, &code);
+    st = analog_input_read_sample(me->input, &raw);
     if ( st != ANALOG_INPUT_OK ) {
-        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+        publish_fault(me, CH_STATUS_HW_ERROR);
         return;
     }
 
-    if ( (me->cfg.type == (uint8_t)CH_TYPE_TC) && (me->cjc_valid == 0U) ) {
-        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_NO_CJC);
+    type = (ch_type_t)me->cfg.type;
+    if ( (type == CH_TYPE_TC) && (me->cjc_valid == 0U) ) {
+        publish_fault(me, CH_STATUS_NO_CJC);
         return;
     }
 
     /* 三道前置检查全过的样点才进窗；convert 失败的样点已进窗（超量程
      * 恢复更快），故障早退分支永不进窗。 */
-    code = channel_filter_push(&me->filt, code);
+    code = channel_filter_push(&me->filt, raw);
 
     ctx.cold_junction = me->cjc_temp;
     ctx.linear_min    = me->cfg.linear_min;
     ctx.linear_max    = me->cfg.linear_max;
 
-    cal_slot   = me->cfg.type;
+    cal_slot   = type;
     ctx.gain   = me->cal.k[cal_slot];
     ctx.offset = me->cal.b[cal_slot];
     st         = analog_input_convert(me->input, code, &ctx, &value);
     if ( st != ANALOG_INPUT_OK ) {
-        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+        publish_fault(me, CH_STATUS_OUT_OF_RANGE);
         return;
     }
 
     st = analog_input_convert_frontend((analog_input_type_t)me->cfg.type, code,
                                        &frontend);
     if ( st != ANALOG_INPUT_OK ) {
-        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+        publish_fault(me, CH_STATUS_OUT_OF_RANGE);
         return;
     }
 
     result = (value * me->cfg.gain) + me->cfg.offset;
     if ( !float_is_finite(result) ) {
-        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_OUT_OF_RANGE);
+        publish_fault(me, CH_STATUS_OUT_OF_RANGE);
         return;
     }
 
-    publish(me, result, frontend, (uint16_t)CH_STATUS_OK);
+    publish(me, result, frontend, CH_STATUS_OK);
+}
+
+/** @brief 暂存本通道待应用配置并投递 APPLY_SIG。 */
+static void stage_config(channel_ao_t* me, config_set_evt_t const* cfg_evt)
+{
+    me->pending = cfg_evt->cfg;
+    me->cal     = cfg_evt->cal;
+    QACTIVE_POST(Q_ACTIVE_UPCAST(me), &applyEvt, Q_ACTIVE_UPCAST(me));
+}
+
+/** @brief 撤防全部三个定时器；撤防已停止的定时器无副作用。 */
+static void disarm_all(channel_ao_t* me)
+{
+    (void)QTimeEvt_disarm(&me->te_sample);
+    (void)QTimeEvt_disarm(&me->te_settle);
+    (void)QTimeEvt_disarm(&me->te_break);
 }
 
 /**
@@ -307,9 +324,10 @@ static bool apply_pending(channel_ao_t* me)
     analog_input_status_t st;
     uint32_t delay = 0U;
     ch_config_t old_cfg;
+    ch_type_t type = (ch_type_t)me->pending.type;
 
-    acfg.type                = (analog_input_type_t)me->pending.type;
-    acfg.thermocouple_type   = (me->pending.type == (uint8_t)CH_TYPE_TC)
+    acfg.type                = (analog_input_type_t)type;
+    acfg.thermocouple_type   = (type == CH_TYPE_TC)
                                    ? (analog_input_thermocouple_type_t)me->pending.tc_type
                                    : ANALOG_INPUT_THERMOCOUPLE_TYPE_NONE;
     acfg.sample_rate_millihz = rate_millihz(me->pending.rate_code);
@@ -322,26 +340,25 @@ static bool apply_pending(channel_ao_t* me)
                    (unsigned)me->ch, (unsigned)me->pending.type,
                    (unsigned)me->pending.tc_type,
                    (unsigned)me->pending.rate_code, (int)st);
-        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+        publish_fault(me, CH_STATUS_HW_ERROR);
         return false;
     }
 
     old_cfg          = me->cfg;
     me->cfg          = me->pending;
     me->settle_ms    = delay;
-    me->wire         = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
-    me->fault_status = (uint16_t)CH_STATUS_OK;
+    me->wire         = ANALOG_INPUT_WIRE_NORMAL;
+    me->fault_status = CH_STATUS_OK;
     /* 改配必复位（含换类型/换速率）：防跨量程脏窗口残留，α 随速率重算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
     elog_info("channel_ao",
               "ch%u: config applied type=%u->%u tc=%u->%u rate=%u->%u "
-              "linear_min_milli=%d->%d linear_max_milli=%d->%d",
+              "linear_min=%.5f->%.5f linear_max=%.5f->%.5f",
               (unsigned)me->ch, (unsigned)old_cfg.type,
               (unsigned)me->cfg.type, (unsigned)old_cfg.tc_type,
               (unsigned)me->cfg.tc_type, (unsigned)old_cfg.rate_code,
-              (unsigned)me->cfg.rate_code, to_milli(old_cfg.linear_min),
-              to_milli(me->cfg.linear_min), to_milli(old_cfg.linear_max),
-              to_milli(me->cfg.linear_max));
+              (unsigned)me->cfg.rate_code, old_cfg.linear_min, me->cfg.linear_min,
+              old_cfg.linear_max, me->cfg.linear_max);
     publish_applied(me, 1U);
     return true;
 }
@@ -363,8 +380,8 @@ void channel_ao_ctor(channel_ao_t* me,
     me->cjc_temp     = 0.0f;
     me->settle_ms    = 0U;
     me->cjc_valid    = 0U;
-    me->wire         = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
-    me->fault_status = (uint16_t)CH_STATUS_OK;
+    me->wire         = ANALOG_INPUT_WIRE_NORMAL;
+    me->fault_status = CH_STATUS_OK;
 
     /* 在测量路径被使用之前由 CONFIG_SET_SIG 填充。 */
     me->cfg.type       = (uint8_t)CH_TYPE_TC;
@@ -434,19 +451,15 @@ static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const 
     switch ( e->sig ) {
         case Q_ENTRY_SIG: {
             /* 无条件撤防；撤防已停止的定时器无副作用。 */
-            (void)QTimeEvt_disarm(&me->te_sample);
-            (void)QTimeEvt_disarm(&me->te_settle);
-            (void)QTimeEvt_disarm(&me->te_break);
+            disarm_all(me);
             status = Q_HANDLED();
             break;
         }
         case CONFIG_SET_SIG: {
-            if ( Q_EVT_CAST(config_set_evt_t)->ch == me->ch ) {
-                config_set_evt_t const* cfg_evt = Q_EVT_CAST(config_set_evt_t);
+            config_set_evt_t const* cfg_evt = Q_EVT_CAST(config_set_evt_t);
 
-                me->pending = cfg_evt->cfg;
-                me->cal     = cfg_evt->cal;
-                QACTIVE_POST(Q_ACTIVE_UPCAST(me), &applyEvt, Q_ACTIVE_UPCAST(me));
+            if ( cfg_evt->ch == me->ch ) {
+                stage_config(me, cfg_evt);
                 status = Q_HANDLED();
             } else {
                 status = Q_UNHANDLED();
@@ -488,20 +501,16 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
             break;
         }
         case CONFIG_SET_SIG: {
-            if ( Q_EVT_CAST(config_set_evt_t)->ch == me->ch ) {
+            config_set_evt_t const* cfg_evt = Q_EVT_CAST(config_set_evt_t);
+
+            if ( cfg_evt->ch == me->ch ) {
                 /*
                  * 改配隔离。先撤防再投递 APPLY_SIG：若某个节拍落在投递与
                  * 撤防之间，迟到的 SETTLE 会排在 APPLY_SIG 之后入队并到达
                  * 重入后的叶子状态（channel_ao.md 第 6 节）。
                  */
-                (void)QTimeEvt_disarm(&me->te_sample);
-                (void)QTimeEvt_disarm(&me->te_settle);
-                (void)QTimeEvt_disarm(&me->te_break);
-                config_set_evt_t const* cfg_evt = Q_EVT_CAST(config_set_evt_t);
-
-                me->pending = cfg_evt->cfg;
-                me->cal     = cfg_evt->cal;
-                QACTIVE_POST(Q_ACTIVE_UPCAST(me), &applyEvt, Q_ACTIVE_UPCAST(me));
+                disarm_all(me);
+                stage_config(me, cfg_evt);
                 status = Q_TRAN(&channel_ao_unconfigured);
             } else {
                 status = Q_UNHANDLED();
@@ -561,26 +570,24 @@ static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e)
             break;
         }
         case SETTLE_SIG: {
-            analog_input_wire_status_t ws = (analog_input_wire_status_t)me->wire;
-            uint32_t wait                 = 0U;
-            uint32_t delay                = 0U;
+            uint32_t wait  = 0U;
+            uint32_t delay = 0U;
             analog_input_status_t st;
-            analog_input_status_t disable_st;
+            analog_input_status_t st2;
             bool leave_detecting = false;
 
-            st = analog_input_check_wire_break(me->input, &ws, &wait);
+            st = analog_input_check_wire_break(me->input, &me->wire, &wait);
             if ( st == ANALOG_INPUT_PENDING ) {
                 /* PENDING：等 wait 后留在本态再查。 */
                 QTimeEvt_armX(&me->te_settle, (wait != 0U) ? wait : 1U, 0U);
                 status = Q_HANDLED();
             } else if ( st == ANALOG_INPUT_OK ) {
-                uint16_t code;
+                ch_status_t code;
 
-                me->wire = (uint8_t)ws;
-                code     = wire_status_code(me->cfg.type, me->wire);
-                if ( code != (uint16_t)CH_STATUS_OK ) {
+                code = wire_status_code((ch_type_t)me->cfg.type, me->wire);
+                if ( code != CH_STATUS_OK ) {
                     /* 断线锁存：发布 NaN+故障码，转 Broken 等 1 s 重检。 */
-                    publish(me, 0.0f, 0.0f, code);
+                    publish_fault(me, code);
                     status = Q_TRAN(&channel_ao_broken);
                 } else {
                     /* 完好：状态 0 随首个测量值一起上报。 */
@@ -588,22 +595,24 @@ static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e)
                 }
             } else {
                 /* 检查错误不是断线结论：清旧锁存，避免 Settling 采样沿用。 */
-                me->wire = (uint8_t)ANALOG_INPUT_WIRE_NORMAL;
-                publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
+                publish_fault(me, CH_STATUS_HW_ERROR);
+                me->wire        = ANALOG_INPUT_WIRE_NORMAL;
                 leave_detecting = true;
             }
 
             if ( leave_detecting ) {
-                disable_st = analog_input_disable_break_detection(me->input, &delay);
-                if ( disable_st != ANALOG_INPUT_OK ) {
-                    if ( st == ANALOG_INPUT_OK ) {
-                        publish(me, 0.0f, 0.0f, (uint16_t)CH_STATUS_HW_ERROR);
-                    }
-                    publish_applied(me, 0U);
-                    status = Q_TRAN(&channel_ao_unconfigured);
-                } else {
+                st2 = analog_input_disable_break_detection(me->input, &delay);
+
+                /* 检查错误或关闭检测失败都只发布一次 HW_ERROR。 */
+                if ( st2 != ANALOG_INPUT_OK && st == ANALOG_INPUT_OK ) {
+                    publish_fault(me, CH_STATUS_HW_ERROR);
+                }
+                if ( st2 == ANALOG_INPUT_OK ) {
                     me->settle_ms = delay;
                     status        = Q_TRAN(&channel_ao_settling);
+                } else {
+                    publish_applied(me, 0U);
+                    status = Q_TRAN(&channel_ao_unconfigured);
                 }
             }
             break;
