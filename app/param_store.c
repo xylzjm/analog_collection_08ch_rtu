@@ -8,8 +8,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "channel_cal.h"
-#include "config_validate.h"
+#include "channel_rules.h"
 #include "elog.h"
 #include "flashdb.h"
 #include "reg_map.h"
@@ -271,11 +270,11 @@ static bool load_value(const char* key, void* out, value_kind_t kind)
     }
 
     if ( kind == VALUE_CFG ) {
-        valid = config_validate(&value.cfg);
+        valid = channel_cfg_validate(&value.cfg);
     } else if ( kind == VALUE_CAL ) {
-        valid = ch_cal_validate(&value.cal);
+        valid = channel_cal_validate(&value.cal);
     } else {
-        valid = config_addr_valid(value.addr);
+        valid = channel_cfg_addr_valid(value.addr);
     }
     if ( !valid ) {
         if ( kind == VALUE_ADDR ) {

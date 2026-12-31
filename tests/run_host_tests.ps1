@@ -71,14 +71,14 @@ $tests = @(
         Name = 'test_channel_cal'
         Suite = 'fast'
         Sources = @('tests/test_channel_cal.c',
-                    'app/channel_cal.c')
+                    'app/channel_rules.c')
         Extra = @()
     },
     @{
         Name = 'test_config_validate'
         Suite = 'fast'
         Sources = @('tests/test_config_validate.c',
-                    'app/config_validate.c')
+                    'app/channel_rules.c')
         Extra = @()
     },
     @{

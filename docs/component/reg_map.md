@@ -113,8 +113,8 @@ EX 02 的全部来源：`count==0`、越界、跨独立跨度（80/81、81/82）
 （允许跨槽、半字或非对齐的连续子区间）。`offset`/`count` 的合法性由
 `reg_map_holding_write_locate()` 保证，helper 不重复校验，也只做布局合并、不做语义校验。
 定位成功后由 `app/modbus_ao.c::holding_write()` 分派的 `write_cfg()`/`write_cal()` 调用，
-候选随即交给 `config_validate()` /
-`ch_cal_validate()` 整块校验（非法回 EX 03），校验通过才 `param_store_save_*` 固化。
+候选随即交给 `channel_cfg_validate()` /
+`channel_cal_validate()` 整块校验（非法回 EX 03），校验通过才 `param_store_save_*` 固化。
 设备/解锁是单寄存器直通写，不走合并。
 
 ### 异常码归属
@@ -125,7 +125,7 @@ EX 02 的全部来源：`count==0`、越界、跨独立跨度（80/81、81/82）
 | `count==0`、越界、写路径跨独立跨度（80/81、81/82）、未解锁触及 82..209、跨通道、未装配通道或跨入未装配区 | EX 02 | `reg_map_holding_write_locate()`（写路径） |
 | 跨通道/跨跨度读（保持 0..209、输入 0..42 的任意合法连续区间） | 合法并编码 | `reg_map_holding_read()` / `reg_map_input_read()` |
 | 读越出 0..209 / 0..42、未装配通道前缀或跨入未装配区 | EX 02 | `reg_map_holding_read()` / `reg_map_input_read()` |
-| 命中但写值语义非法 | EX 03 | 校验在 `app/config_validate.c`（config/addr）与 `channel_cal`（cal），写入规则与调用在 `holding_write()` |
+| 命中但写值语义非法 | EX 03 | 校验在 `app/channel_rules.c`（config/addr 与 cal），写入规则与调用在 `holding_write()` |
 | 固化/读回失败 | EX 04 | `param_store` 固化/回读失败，AoModbus 写事务映射为 EX 04 |
 
 ## 3. 编解码布局（`reg_map.c` 内部 static）
@@ -134,11 +134,11 @@ EX 02 的全部来源：`count==0`、越界、跨独立跨度（80/81、81/82）
 
 - **字节序**：u16 经 `modbus_slave_get_u16/put_u16`，float32 为 2 寄存器高字在前。
 - **通道配置块**：保持原 10 字布局，未知复合码解码为非法哨兵，语义归一化由
-  `config_validate()` 完成：写路径由 AoModbus 调用，KV 加载路径由 `param_store` 调用。
+  `channel_cfg_validate()` 完成：写路径由 AoModbus 调用，KV 加载路径由 `param_store` 调用。
 - **设备/解锁**：u16 直通，也用于 81 的 0/1 状态。
 - **工厂校准块**：单通道 16 寄存器，槽数由 `CH_CAL_SLOT_COUNT`（=`CH_TYPE_MAX`）派生。
   每槽占 8 B，k 在字节偏移 `8*s`、b 在 `8*s+4`，对应寄存器偏移 `4*s` 与 `4*s+2`。
-  映射层逐位透传 NaN/Inf；限幅由 `ch_cal_validate()` 在协议/KV 边界执行。
+  映射层逐位透传 NaN/Inf；限幅由 `channel_cal_validate()` 在协议/KV 边界执行。
 - **原输入区**：0..26 布局不变，仍按测量值/状态/冷端/故障字编码。
 - **前端扩展区**：27..42 按绝对地址编码一个或多个相邻通道的 float32 或部分字
   （可跨通道块）。
@@ -149,14 +149,14 @@ EX 02 的全部来源：`count==0`、越界、跨独立跨度（80/81、81/82）
 `reg_map_fault_word(cjc_valid,latched)` 只合成位域。b0 来自冷端有效性，b1..b3 的锁存/推导
 归 `modbus_ao.c`；b2 的校准加载失败（缺键/不可读/损坏）来源由 `config.cal_ok_mask` 对应位为 0 推导，受 `db_ok` 与 SKU 约束。
 
-已迁出：通道状态类型 → `app.h`；线位映射 → `channel_ao.c`；工厂系数恒等/限幅 →
-`app/channel_cal.h/.c`（KV 值直接为 32 B `ch_cal_t`，无记录编解码）；配置与地址的边界校验 →
-`app/config_validate.h/.c`；KV schema/默认表与读写回读 → `app/param_store.h/.c`；
+已迁出：通道状态类型 → `app.h`；线位映射 → `channel_ao.c`；工厂系数恒等/限幅与配置、
+地址的边界校验 → `app/channel_rules.h/.c`（KV 值直接为 32 B `ch_cal_t`，无记录编解码）；
+KV schema/默认表与读写回读 → `app/param_store.h/.c`；
 解锁魔数、RAM 状态与写事务 → `modbus_ao.c`。
 
 验证：`tests/test_reg_map.c` 覆盖跨度穷举、写定位的 81/82 边界与 210 越界、SKU 过滤与
 装配边界、跨跨度读与越界/未装配拒绝、锁定范围判断、候选合并与各块布局及规范 NaN；
 `tests/test_channel_cal.c` 覆盖系数限幅、32 B `ch_cal_t` 布局与事件尺寸；
-`tests/test_config_validate.c` 覆盖 `config_validate()`/`config_addr_valid()` 的校验、
+`tests/test_config_validate.c` 覆盖 `channel_cfg_validate()`/`channel_cfg_addr_valid()` 的校验、
 归一化与失败不改入参。上板 `app_test/modbus_ao_test` 的 `caltest` 覆盖锁定下读校准区与
 前端成功、跨 79..81 / 80..83 等跨跨度读成功、锁定下写校准 EX 02。

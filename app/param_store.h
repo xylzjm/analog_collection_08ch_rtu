@@ -85,7 +85,7 @@ param_store_commit_t param_store_save_cfg(uint8_t ch,
  * @return PARAM_STORE_COMMIT_OK、PARAM_STORE_COMMIT_NO_CHANGE 或
  *         PARAM_STORE_COMMIT_ERR。
  * @note current/current_ok 是有效镜像快照；本函数不更新校准镜像、可用位
- *       或启动 active_cal，也不重复 ch_cal_validate()。
+ *       或启动 active_cal，也不重复 channel_cal_validate()。
  */
 param_store_commit_t param_store_save_cal(uint8_t ch,
                                           const ch_cal_t* cal,

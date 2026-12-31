@@ -12,7 +12,7 @@
 
 #include "analog_input_board.h"
 #include "analog_input_convert.h"
-#include "channel_cal.h"
+#include "channel_rules.h"
 #include "elog.h"
 #include "float_util.h"
 
@@ -391,7 +391,7 @@ void channel_ao_ctor(channel_ao_t* me,
     me->cfg.linear_max = 0.0f;
     me->cfg.offset     = 0.0f;
     me->cfg.gain       = 1.0f;
-    ch_cal_identity(&me->cal);
+    channel_cal_identity(&me->cal);
     me->pending = me->cfg;
     /* 滤波参数编译期固定；α 按速率现算，apply 成功时还会复位重算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));

@@ -2,7 +2,7 @@
 
 协议终结者：拥有 `modbus_slave` 实例（USART1/TMR14 经板级端口）、数据空间类型化镜像与
 保持寄存器写事务（校验 → 固化 → 镜像/发布）；参数持久化委托 `app/param_store.*`（FlashDB
-`fdb_kvdb` 归它所有），配置与地址边界校验委托 `app/config_validate.*`，`reg_map` 是它调用的
+`fdb_kvdb` 归它所有），配置、地址与校准规则委托 `app/channel_rules.*`，`reg_map` 是它调用的
 操作级纯模块（读取编码、写定位与候选合并）。一个 AO 一个文件（`app/modbus_ao.h/.c`）。
 总体设计见 `docs/qp-application-design.md`。
 
@@ -30,7 +30,7 @@ FC01/02/05/15 无数据空间，`coils()`/`discrete()` 回调直接返回 EX 01�
 
 ## 2. 职责与不变量
 
-1. **原有配置写入语义**：通道配置与地址整帧校验（`config_validate`/`config_addr_valid`），
+1. **原有配置写入语义**：通道配置与地址整帧校验（`channel_cfg_validate`/`channel_cfg_addr_valid`），
    合法后同步固化并回读（`param_store_save_cfg/save_addr`），成功才更新镜像。
    配置成功发布 `CONFIG_SET_SIG`，地址成功不发布。固化失败回 EX 04、置 b1、镜像不动；
    cfg/addr 仅实际固化成功才清 b1，有效镜像同值 EX 00 免写不清 b1；`cfg_ok_mask` 对应位或 `addr_ok=0` 时即使同值也必须重新固化。
@@ -39,7 +39,7 @@ FC01/02/05/15 无数据空间，`coils()`/`discrete()` 回调直接返回 EX 01�
    未解锁时任何写入范围触及 82..209 的整帧返回 EX 02。解锁后校准写入才进入事务；
    写入先经 `reg_map_holding_write_locate()` 定位到单通道 16 寄存器块内的连续子区间
    （锁定守卫、单跨度判定与 SKU 过滤都在定位内），再由 `reg_map_cal_merge()` 在当前
-   `config.cal[ch]` 上读-改-写生成整通道四槽候选，交给 `ch_cal_validate()` 校验；
+   `config.cal[ch]` 上读-改-写生成整通道四槽候选，交给 `channel_cal_validate()` 校验；
    保存并回读成功后更新维护镜像，未写入的寄存器保持现值（允许跨槽、半字或非对齐的
    连续子区间）。跨通道写由写定位直接返回 EX 02。校准写不更新 `active_cal[]`，
    不发布 `CONFIG_SET_SIG`、不重配通道。普通改配和同值
@@ -61,11 +61,11 @@ FC01/02/05/15 无数据空间，`coils()`/`discrete()` 回调直接返回 EX 01�
 模块边界：AoModbus 仍拥有镜像、写事务（校验 → 固化 → 更新镜像/发布的顺序不变）、事件、
 从站、地址合成与故障字；`reg_map` 提供读取编码（`reg_map_holding_read()`/
 `reg_map_input_read()`）、写定位（`reg_map_holding_write_locate()`）与候选合并
-（`reg_map_ch_merge()`/`reg_map_cal_merge()`），不含 AO 状态；`config_validate`/
-`ch_cal_validate` 是纯校验（写路径由 AO 在事务内调用，KV 加载路径由 `param_store`
+（`reg_map_ch_merge()`/`reg_map_cal_merge()`），不含 AO 状态；`channel_rules`
+（`channel_cfg_validate`/`channel_cfg_addr_valid`/`channel_cal_validate`）是纯校验（写路径由 AO 在事务内调用，KV 加载路径由 `param_store`
 在键边界调用），`param_store` 负责 KV 读写、同值免写与写后回读验证（不更新镜像），
 三者都不持有 AO 状态、不回调活动对象：唯一的调用方向是 AoModbus 调它们，
-`param_store` 加载时再调用两个纯校验模块。
+`param_store` 加载时再调用 `channel_rules`。
 
 ## 3. 事件契约（本 AO 相关行）
 
@@ -230,7 +230,7 @@ Serving 处理 FRAME/TX 事件与三类镜像/记账事件，校准写事务不�
 ```text
 reg_map_holding_write_locate() → REG_MAP_WRITE_CH_CFG（通道块内子区间）
                                或 REG_MAP_WRITE_DEV（单字）
-→ 全量校验（config_validate / config_addr_valid）
+→ 全量校验（channel_cfg_validate / channel_cfg_addr_valid）
 → param_store_save_cfg/save_addr（收 current/current_ok 镜像快照）：
   同值免写比较、写入 + 无条件读回 + 长度/memcmp 都在 param_store 内完成
 → OK：更新镜像、清 b1；配置另清 applied 位并发布 CONFIG_SET_SIG（cal=active_cal），地址不发布
@@ -239,8 +239,8 @@ reg_map_holding_write_locate() → REG_MAP_WRITE_CH_CFG（通道块内子区间�
 ```
 
 `EX 00 = 已固化`，配置是否被硬件接受由 `CFG_APPLIED_SIG` 记账；同值重写可在 applied=0 时重试。
-全量校验即 `config_validate()`（校验+归一化是同一次操作，失败不改入参）与基址的
-`config_addr_valid()`（1..240，模块内带 `REG_MAP_DEV_ADDR_MAX` 上限与拨码偏移断言）；
+全量校验即 `channel_cfg_validate()`（校验+归一化是同一次操作，失败不改入参）与基址的
+`channel_cfg_addr_valid()`（1..240，模块内带 `REG_MAP_DEV_ADDR_MAX` 上限与拨码偏移断言）；
 写事务与 KV 读入共用这同一处边界校验。
 地址成功后的本帧仍按旧地址应答。
 
@@ -251,7 +251,7 @@ reg_map_holding_write_locate(..., cal_unlocked, ...)：锁定守卫 + 单跨度 
 + SKU 过滤（仅写，读不经此处）→ REG_MAP_WRITE_CH_CAL；锁定、跨通道/跨跨度先回 EX 02
 → reg_map_cal_merge() 按写入子区间在 config.cal[ch] 现值上读-改-写生成整通道候选
   （未写入的寄存器保持现值）
-→ ch_cal_validate() 校验整通道四槽候选（全部有限且在 k/b 限幅内），非法回 EX 03，不改镜像/Flash
+→ channel_cal_validate() 校验整通道四槽候选（全部有限且在 k/b 限幅内），非法回 EX 03，不改镜像/Flash
 → param_store_save_cal（收 current/current_ok 镜像快照）：有效镜像同值且 cal_ok_mask
   对应位为 1 时同值免写，否则以 32 B ch_cal_t 提交并回读验证
   （cal_ok_mask 位为 0 时即使 identity 候选也强制提交）

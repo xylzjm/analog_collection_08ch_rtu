@@ -15,8 +15,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "channel_cal.h"
-#include "config_validate.h"
+#include "channel_rules.h"
 #include "elog.h"
 #include "float_util.h"
 #include "param_store.h"
@@ -162,7 +161,7 @@ static modbus_slave_exception_t write_dev(modbus_ao_t* me,
     param_store_commit_t st;
 
     /* 寄存器 80 与 KV 只保存基址；注入的拨码码在 address() 合成线上地址。 */
-    if ( !config_addr_valid(addr_base) ) {
+    if ( !channel_cfg_addr_valid(addr_base) ) {
         return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
     }
 
@@ -209,7 +208,7 @@ static modbus_slave_exception_t write_cal(modbus_ao_t* me,
     param_store_commit_t st;
 
     reg_map_cal_merge(&me->config.cal[ch], offset, buffer, count, &cand);
-    if ( !ch_cal_validate(&cand) ) {
+    if ( !channel_cal_validate(&cand) ) {
         return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
     }
 
@@ -238,7 +237,7 @@ static modbus_slave_exception_t write_cfg(modbus_ao_t* me,
     param_store_commit_t st;
 
     reg_map_ch_merge(&me->config.cfg[ch], offset, buffer, count, &cand);
-    if ( !config_validate(&cand) ) {
+    if ( !channel_cfg_validate(&cand) ) {
         return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
     }
 
@@ -384,7 +383,7 @@ static uint8_t address(void* ctx)
     const modbus_ao_t* me = (const modbus_ao_t*)ctx;
     uint16_t base         = me->config.addr;
 
-    if ( !config_addr_valid(base) ) {
+    if ( !channel_cfg_addr_valid(base) ) {
         base = REG_MAP_DEFAULT_DEV_ADDR;
     }
 
@@ -520,8 +519,8 @@ void modbus_ao_ctor(modbus_ao_t* me,
     for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
         /* 在首条 MEASURE_SIG 之前，通道上报“未配置”，值为规范 NaN。 */
         memset(&me->config.cfg[ch], 0, sizeof(me->config.cfg[ch]));
-        ch_cal_identity(&me->config.cal[ch]);
-        ch_cal_identity(&me->active_cal[ch]);
+        channel_cal_identity(&me->config.cal[ch]);
+        channel_cal_identity(&me->active_cal[ch]);
         me->telemetry.value[ch]    = float_quiet_nan();
         me->telemetry.frontend[ch] = float_quiet_nan();
         me->telemetry.status[ch]   = CH_STATUS_UNCONFIGURED;

@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-#include "channel_cal.h"
+#include "channel_rules.h"
 #include "float_util.h"
 
 static int checks;
@@ -42,8 +42,8 @@ static void test_identity_and_limits(void)
     CHECK(offsetof(ch_cal_t, k) == 0U);
     CHECK(offsetof(ch_cal_t, b) == 16U);
 
-    ch_cal_identity(&cal);
-    CHECK(ch_cal_validate(&cal));
+    channel_cal_identity(&cal);
+    CHECK(channel_cal_validate(&cal));
     for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
         CHECK(cal.k[slot] == 1.0f);
         CHECK(cal.b[slot] == 0.0f);
@@ -55,19 +55,19 @@ static void test_identity_and_limits(void)
     CHECK(!float_is_finite(-INFINITY));
 
     for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
-        ch_cal_identity(&cal);
+        channel_cal_identity(&cal);
         cal.k[slot] = CH_CAL_K_MIN;
-        CHECK(ch_cal_validate(&cal));
+        CHECK(channel_cal_validate(&cal));
         cal.k[slot] = CH_CAL_K_MAX;
-        CHECK(ch_cal_validate(&cal));
+        CHECK(channel_cal_validate(&cal));
         cal.k[slot] = CH_CAL_K_MIN - 0.0001f;
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
         cal.k[slot] = CH_CAL_K_MAX + 0.0001f;
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
         cal.k[slot] = nan_value();
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
         cal.k[slot] = INFINITY;
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
     }
 }
 
@@ -83,19 +83,19 @@ static void test_offset_limits(void)
     uint8_t slot;
 
     for ( slot = 0U; slot < CH_CAL_SLOT_COUNT; ++slot ) {
-        ch_cal_identity(&cal);
+        channel_cal_identity(&cal);
         cal.b[slot] = limits[slot];
-        CHECK(ch_cal_validate(&cal));
+        CHECK(channel_cal_validate(&cal));
         cal.b[slot] = -limits[slot];
-        CHECK(ch_cal_validate(&cal));
+        CHECK(channel_cal_validate(&cal));
         cal.b[slot] = limits[slot] + 0.0001f;
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
         cal.b[slot] = -limits[slot] - 0.0001f;
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
         cal.b[slot] = nan_value();
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
         cal.b[slot] = -INFINITY;
-        CHECK(!ch_cal_validate(&cal));
+        CHECK(!channel_cal_validate(&cal));
     }
 }
 

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "config_validate.h"
+#include "channel_rules.h"
 #include "float_util.h"
 #include "reg_map.h"
 
@@ -56,7 +56,7 @@ static void check_valid_tc(uint8_t tc_type,
                                   -3.25f, 17.5f, 0.75f, 1.25f);
     ch_config_t before = cfg;
 
-    CHECK(config_validate(&cfg));
+    CHECK(channel_cfg_validate(&cfg));
     CHECK(cfg.type == (uint8_t)CH_TYPE_TC);
     CHECK(cfg.tc_type == tc_type);
     CHECK(cfg.rate_code == rate_code);
@@ -93,7 +93,7 @@ static void test_non_tc_normalization(void)
             ch_config_t cfg = make_cfg(type, tc_types[i], 5U,
                                        -2.5f, 12.5f, 1.5f, 0.75f);
 
-            CHECK(config_validate(&cfg));
+            CHECK(channel_cfg_validate(&cfg));
             CHECK(cfg.type == type);
             CHECK(cfg.tc_type == CH_TC_TYPE_NONE);
             CHECK(cfg.rate_code == 5U);
@@ -115,7 +115,7 @@ static void check_invalid_unchanged(const ch_config_t* input)
     ch_config_t cfg    = *input;
     ch_config_t before = cfg;
 
-    CHECK(!config_validate(&cfg));
+    CHECK(!channel_cfg_validate(&cfg));
     CHECK(memcmp(&cfg, &before, sizeof(cfg)) == 0);
 }
 
@@ -184,12 +184,12 @@ static void test_nonfinite_floats(void)
 
 static void test_addr_valid(void)
 {
-    CHECK(config_addr_valid(1U));
-    CHECK(config_addr_valid(240U));
-    CHECK(config_addr_valid(REG_MAP_DEFAULT_DEV_ADDR));
-    CHECK(!config_addr_valid(0U));
-    CHECK(!config_addr_valid(241U));
-    CHECK(!config_addr_valid(65535U));
+    CHECK(channel_cfg_addr_valid(1U));
+    CHECK(channel_cfg_addr_valid(240U));
+    CHECK(channel_cfg_addr_valid(REG_MAP_DEFAULT_DEV_ADDR));
+    CHECK(!channel_cfg_addr_valid(0U));
+    CHECK(!channel_cfg_addr_valid(241U));
+    CHECK(!channel_cfg_addr_valid(65535U));
 }
 
 int main(void)

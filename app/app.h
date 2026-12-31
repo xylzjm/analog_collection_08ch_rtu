@@ -93,7 +93,7 @@ Q_ASSERT_STATIC((0U APP_RATE_LIST(APP_RATE_COUNT_ONE)) == CH_CONFIG_RATE_CODE_CO
  * 该结构体本身就是 KV 值格式（键 "cfg/chN"），也是寄存器块编码的来源，
  * 因此布局必须保持稳定。校验与归一化是同一次操作：语义相同的配置必须
  * 逐字节相等（param_store 的保存变化检查依赖 memcmp）。该契约由
- * config_validate.c 中的 config_validate() 强制：type 必须为
+ * channel_rules.c 中的 channel_cfg_validate() 强制：type 必须为
  * 0..CH_TYPE_MAX-1（CH_TYPE_MAX 本身无效）；
  * 热电偶的 tc_type 必须
  * 为 CH_TC_TYPE_B..T，其余情况归一化为 CH_TC_TYPE_NONE；rate_code 必须为

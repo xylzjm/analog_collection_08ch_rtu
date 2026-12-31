@@ -219,7 +219,7 @@ static modbus_slave_exception_t model_write_locate(uint16_t start,
 static void test_roundtrip(void)
 {
     /* 已归一化的输入：decode(encode(x)) 必须逐字节复现 x
-     *（语义归一化在 config_validate.c 中运行）。 */
+     *（语义归一化在 channel_rules.c 中运行）。 */
     static const ch_config_t cases[] = {
         {(uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_K, 2U, 0.0f, 0.0f, 0.0f, 1.0f},
         {(uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_B, 12U, 0.0f, 0.0f, 0.125f, 0.99f},
@@ -558,7 +558,7 @@ static void test_cal_codec_and_merge(void)
     reg_map_cal_merge(&zero_cal, 0U, buf, REG_MAP_CH_CAL_LEN, &decoded);
     CHECK(memcmp(&cal, &decoded, sizeof(cal)) == 0);
 
-    /* 映射层逐位透传 NaN/Inf；语义限幅由 ch_cal_validate() 在边界执行。 */
+    /* 映射层逐位透传 NaN/Inf；语义限幅由 channel_cal_validate() 在边界执行。 */
     cal.k[0] = bits_to_float(0x7FC00000U);
     cal.b[0] = bits_to_float(0x7F800000U);
     cal.k[1] = bits_to_float(0xFF800000U);

@@ -9,11 +9,11 @@
 | `docs/ao/cold_junction_ao.md` | `AoColdJunction` 冷端温度 AO（TMP75，`app/cold_junction_ao.h/.c`） |
 | `docs/ao/modbus_ao.md` | `AoModbus` Modbus 从站 AO（镜像+写事务+故障位域，持久化经 `param_store`，`app/modbus_ao.h/.c`） |
 | `docs/component/reg_map.md` | `reg_map` 数据空间映射（读取编码、写定位与候选合并，无状态，`app/reg_map.h/.c`） |
-| `docs/component/channel_cal.md` | `channel_cal` 工厂校准纯逻辑（恒等/限幅，`app/channel_cal.h/.c`） |
+| `docs/component/channel_rules.md` | `channel_rules` 配置与校准规则纯逻辑（配置校验+归一化、基址范围与工厂校准恒等/限幅，`app/channel_rules.h/.c`） |
 
-支持模块（非 AO，无独立文档）：`config_validate`（`app/config_validate.h/.c`，纯逻辑的配置
-校验+归一化与从站基址校验）与 `param_store`（`app/param_store.h/.c`，持有 FlashDB 参数库、
-KV schema/默认表与写后回读验证），被 AoModbus 的写事务与启动加载调用，见 §3 与
+支持模块（非 AO）：`channel_rules`（配置与校准规则纯逻辑，见上表与
+`docs/component/channel_rules.md`）与 `param_store`（`app/param_store.h/.c`，无独立文档，
+持有 FlashDB 参数库、KV schema/默认表与写后回读验证），被 AoModbus 的写事务与启动加载调用，见 §3 与
 `modbus_ao.md` §6。
 
 ## 1. 基线与关键设计决策
@@ -50,14 +50,15 @@ KV schema/默认表与写后回读验证），被 AoModbus 的写事务与启动
    零维护且不可能"位与状态不一致"。推导有两道守卫：b2 仅在 `store.db_ok` 时存在（存储
    没打开只报 b3，不把"未加载"误报成"加载失败"）；b2 扫描只看已装配通道（SKU
    掩码，未装配位置不报故障）。
-5. **reg_map 独立纯模块；存储与校验抽成 param_store/config_validate**：`reg_map` 是
+5. **reg_map 独立纯模块；存储与校验抽成 param_store/channel_rules**：`reg_map` 是
    互操作规格的函数化（几何、读取编码、写定位与异常口径），无状态、可独立宿主测试、
    读回调与写事务共用——独立成模块的理由不变。持久化原先折叠进 `modbus_ao.c`，
    但它本质是纯 IO 边界：
    现抽为 `param_store`（拥有 `fdb_kvdb` 单实例、KV schema/默认表与写后回读验证，全部
-   `fdb_*` 入口只在这一个生产 TU），配置与地址校验抽为纯逻辑 `config_validate`（校验+归一化
-   同一次操作、失败不改入参，写事务与 KV 读入共用）。两者都不持有 AO 状态、不回调活动
-   对象——调用方向只有 AO→模块（`param_store` 加载时也调用两个纯校验模块），
+   `fdb_*` 入口只在这一个生产 TU），配置、地址与校准规则抽为纯逻辑 `channel_rules`
+   （`channel_cfg_validate` 校验+归一化同一次操作、失败不改入参，`channel_cal_validate` 限幅，
+   写事务与 KV 读入共用）。两者都不持有 AO 状态、不回调活动
+   对象——调用方向只有 AO→模块（`param_store` 加载时也调用 `channel_rules`），
    `param_store_save_*` 返回
    `PARAM_STORE_COMMIT_*`，同值免写（`current/current_ok` 比较）下沉在它的提交路径里，
    AO 只据返回值更新镜像、记 b1/b2 与映射异常码（OK→EX 00 已固化、NO_CHANGE→免写、
@@ -119,19 +120,18 @@ KV schema/默认表与写后回读验证），被 AoModbus 的写事务与启动
 | --- | --- | --- | --- | --- | --- |
 | `AoChannel` ×8 | 该通道采集全生命周期：配置与工厂系数应用、采样滤波、未校准 M、工厂 k/b、传感器/量程与用户校准、断线检测循环、通道状态；公共转换结果必须有限，否则状态 8；不变量：测量/断线硬件模式互斥 | 本通道 `analog_input_t` | 2..9 | ≤ 1 ms | 8 路各有速率/模式/故障生命周期 |
 | `AoColdJunction` | 冷端温度供给与有效性；不变量：`CJC_SIG` 每 1 s 心跳（含失败时 invalid） | TMP75 + 软 I2C 总线 | 10 | ≤ 3 ms | 整板唯一 TMP75/I2C 主，多 TC 共享一个冷端源 |
-| `AoModbus` | 协议、写事务（校验→固化→镜像/发布）、地址/故障、默认锁定的出厂校准维护；持久化经 `param_store`，边界校验经 `config_validate`/`ch_cal_validate` | 从站核心、参数分区（`param_store`） | 11 | 见§2 | ISR 队列；同步固化 |
+| `AoModbus` | 协议、写事务（校验→固化→镜像/发布）、地址/故障、默认锁定的出厂校准维护；持久化经 `param_store`，边界校验经 `channel_rules` | 从站核心、参数分区（`param_store`） | 11 | 见§2 | ISR 队列；同步固化 |
 
 AoModbus 负责协议终结、类型化镜像、写事务、地址与故障位域合成；持久化与边界校验由它
-单向调用 `param_store`/`config_validate` 完成。写事务校验后
+单向调用 `param_store`/`channel_rules` 完成。写事务校验后
 同步固化并回读，再更新镜像。最长 RTC：写帧（含同步固化）≤30 ms，其余≤0.5 ms。
 帧事件来自 ISR 需独立队列吸收；EX 04 要求同步固化完成后再返回。
 地址合成使用 KV 基址与构造时注入的拨码码：组合根上电采样一次，AoModbus 只保存
 `dip_code`，不访问 GPIO。
-被动模块共四个：`reg_map`（操作级纯模块：读取编码、写定位与候选合并，由数据空间回调
-与写事务调用）、`config_validate`
-（纯校验+归一化与基址校验，写事务与 KV 加载共用）、`channel_cal`（工厂校准纯逻辑，
-`holding_write()` 与 `param_store` 加载共用）与 `param_store`（FlashDB KV 读写、同值
-免写与写后回读验证）。四者都不持有 AO 状态、不回调活动对象，只有 AO 与 `param_store`
+被动模块共三个：`reg_map`（操作级纯模块：读取编码、写定位与候选合并，由数据空间回调
+与写事务调用）、`channel_rules`（配置校验+归一化、从站基址范围与工厂校准规则，
+`channel_cfg_validate`/`channel_cfg_addr_valid`/`channel_cal_validate`，写事务与 KV 加载共用）
+与 `param_store`（FlashDB KV 读写、同值免写与写后回读验证）。三者都不持有 AO 状态、不回调活动对象，只有 AO 与 `param_store`
 单向调用它们。曾并列的"被动组件"
 （配置校验、类型化镜像、写事务、参数存储）中，类型化镜像与写事务仍折叠在 `modbus_ao.c`
 ——它们的接口只是把 AO 字段搬出搬进，独立成组件的代价就是回调网（§1 理由 2/3）；只有
@@ -190,7 +190,7 @@ Unconfigured（补发状态 7 + applied=0，不经 `DETECT_ABORT_SIG`）。
 
 结构本体**就是** KV 值格式与寄存器块的编解码源，布局不得变动（尺寸以 `sizeof` 为准，
 加载路径按运行时长度校验）。
-校验+归一化是同一操作（`app/config_validate.c` 的 `config_validate`，失败不改入参；
+校验+归一化是同一操作（`app/channel_rules.c` 的 `channel_cfg_validate`，失败不改入参；
 写路径由 `holding_write()` 调用、KV 加载由 `param_store_load_cfg()` 调用）：
 语义等价的配置必须字节相等——变化检查（memcmp）依赖这一点。寄存器层的类型/分度
 **合成单码**（0..7=TC B..T，8=PT100，9=4-20 mA，10=0-10 V），与 struct 字段的映射
@@ -213,9 +213,9 @@ Unconfigured（补发状态 7 + applied=0，不经 `DETECT_ABORT_SIG`）。
 不访问对象/config/ops，也不施加用户校准。AoChannel 每实例保存 32 B 本地 cal 副本，
 构造为 identity，只在命中 `CONFIG_SET_SIG` 时复制事件中的 cal，不新增状态机状态。
 
-`app/channel_cal.h/.c` 是纯逻辑模块：identity、有限值、k=0.5..2.0、b 按槽限幅（TC ±10 mV、
+`app/channel_rules.h/.c` 的校准规则是纯逻辑：identity、有限值、k=0.5..2.0、b 按槽限幅（TC ±10 mV、
 PT100 ±50 ohm、4-20 mA ±10 mA、0-10 V ±5 V）及 32 B `ch_cal_t` 校验。协议写入与 KV 读入
-分别在边界调用同一 `ch_cal_validate()`（前者由 AO 写事务，后者由 `param_store` 加载路径）；
+分别在边界调用同一 `channel_cal_validate()`（前者由 AO 写事务，后者由 `param_store` 加载路径）；
 不增加观察日志。
 
 ### 持久化格式（cfg/cal 均无版本字段）
@@ -334,7 +334,7 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
   直写（ISR 安全）；不使用 QS/QSpy。
 - 宿主测试 6 个纯逻辑可执行（`tests/run_host_tests.ps1`，`-Suite fast|full`，默认
   `fast`；当前两层等价）：`test_reg_map`（纯映射、读取编码与写定位/候选合并）、`test_config_validate`
-  （`config_validate` 的配置校验+归一化与基址校验）、`test_analog_input_convert`
+  （`channel_cfg_validate` 的配置校验+归一化与基址校验）、`test_analog_input_convert`
   （仅头文件纯数学公式、未校准 M、`corrected` 分派与工厂 k/b 顺序锚点）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、`test_channel_filter`（码值滤波纯模块）、
   `test_channel_filter_disabled`（同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通
   变体）。只链接纯逻辑源码，不链接 QP/C，不含设备或 FlashDB 假件（`param_store` 不进宿主）。

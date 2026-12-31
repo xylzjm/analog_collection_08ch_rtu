@@ -116,11 +116,10 @@ virtualFolder:
         - path: app/main.c
         - path: app/reg_map.c
         - path: app/modbus_ao.c
-        - path: app/config_validate.c
+        - path: app/channel_rules.c
         - path: app/param_store.c
         - path: app/channel_ao.c
         - path: app/channel_filter.c
-        - path: app/channel_cal.c
         - path: app/cold_junction_ao.c
       folders: []
     - name: board_test
@@ -426,11 +425,10 @@ targets:
       - <virtual_root>/app/main.c
       - <virtual_root>/app/reg_map.c
       - <virtual_root>/app/modbus_ao.c
-      - <virtual_root>/app/config_validate.c
+      - <virtual_root>/app/channel_rules.c
       - <virtual_root>/app/param_store.c
       - <virtual_root>/app/channel_ao.c
       - <virtual_root>/app/channel_filter.c
-      - <virtual_root>/app/channel_cal.c
       - <virtual_root>/app/cold_junction_ao.c
       - <virtual_root>/app_test/app_test_menu.c
       - <virtual_root>/app_test/app_test_trace.c
