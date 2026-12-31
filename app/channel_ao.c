@@ -2,10 +2,9 @@
  * @file channel_ao.c
  * @brief 通道采集活动对象状态机（QHsm，手写）。
  *
- * 改配在结构上被隔离（docs/ao/channel_ao.md 第 6 节）：CONFIG_SET_SIG 先
- * 撤防定时器、缓存待应用配置、投递 APPLY_SIG 并转入 Unconfigured；真正的
- * configure() 在下一个派发中执行，因此任何迟到的定时器事件都会落入
- * Unconfigured 并在那里被忽略。
+ * 改配先撤防并缓存 pending，投 APPLY_SIG 后转 Unconfigured，实际 configure()
+ * 在下一派发执行；迟到的定时器事件因此落入 Unconfigured 并被忽略。详见
+ * docs/ao/channel_ao.md 第 6 节。
  */
 
 #include "channel_ao.h"
@@ -18,7 +17,11 @@
 
 Q_DEFINE_THIS_MODULE("channel_ao")
 
-/** @brief 改配重入事件；由全部八个实例共享。 */
+/*----------------------------------------------------------------------------*/
+/* 静态数据与编译期契约                                                       */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 改配重入事件；由所有通道实例共享。 */
 static QEvt const applyEvt = QEVT_INITIALIZER(APPLY_SIG);
 
 /** @brief 断线检测启动失败后的自投降级事件。 */
@@ -30,9 +33,8 @@ Q_ASSERT_STATIC((int)CH_TYPE_PT100 == (int)ANALOG_INPUT_TYPE_PT100);
 Q_ASSERT_STATIC((int)CH_TYPE_4_20MA == (int)ANALOG_INPUT_TYPE_4_20MA);
 Q_ASSERT_STATIC((int)CH_TYPE_0_10V == (int)ANALOG_INPUT_TYPE_0_10V);
 
-/* 热电偶分度类型码同样必须与驱动编码一致。“无”哨兵值有意不同
- * （CH_TC_TYPE_NONE 是寄存器编码的 0xFF，驱动用 -1），由 apply_pending()
- * 转换。 */
+/* 分度码须与驱动一致；无哨兵值有意不同（寄存器用 0xFF、驱动用 -1），
+ * 由 apply_pending() 的非 TC 分支转换。 */
 Q_ASSERT_STATIC((int)CH_TC_TYPE_B == (int)ANALOG_INPUT_THERMOCOUPLE_TYPE_B);
 Q_ASSERT_STATIC((int)CH_TC_TYPE_E == (int)ANALOG_INPUT_THERMOCOUPLE_TYPE_E);
 Q_ASSERT_STATIC((int)CH_TC_TYPE_J == (int)ANALOG_INPUT_THERMOCOUPLE_TYPE_J);
@@ -49,6 +51,10 @@ static const uint32_t rate_millihz_table[CH_CONFIG_RATE_CODE_COUNT] = {
 #undef X
 };
 
+/*----------------------------------------------------------------------------*/
+/* 状态机声明                                                                 */
+/*----------------------------------------------------------------------------*/
+
 static QState channel_ao_initial(channel_ao_t* const me, void const* const par);
 static QState channel_ao_root(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const e);
@@ -58,6 +64,10 @@ static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_broken(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_settling(channel_ao_t* const me, QEvt const* const e);
 static QState channel_ao_measuring(channel_ao_t* const me, QEvt const* const e);
+
+/*----------------------------------------------------------------------------*/
+/* 状态码与采样换算                                                           */
+/*----------------------------------------------------------------------------*/
 
 /**
  * @brief 判断该输入类型是否走断线检测循环。
@@ -74,9 +84,8 @@ static bool detectable(const channel_ao_t* me)
  *
  * 断线状态参数使用 analog_input_wire_status_t 编码。
  *
- * @return 正常返回 0；热电偶断线一律返回 2；PT100 断激励线 P/N 返回
- *         3/4，断回流线返回 5，泛型断激励线兜底返回 3；PT100 不可分辨
- *         断线（前端契约违约）、不可检测的类型或未知断线码返回 7。
+ * @return 正常为 0；TC 开路为 2；PT100 P/N/回流为 3/4/5，泛型激励线断
+ *         按 P 相兜底；不可检测类型、未知断线码或前端契约违约返回 7。
  */
 static ch_status_t wire_status_code(ch_type_t cfg_type,
                                     analog_input_wire_status_t wire_status)
@@ -120,9 +129,9 @@ static uint32_t rate_millihz(uint16_t code)
 }
 
 /**
- * @brief 速率码对应的采样周期，单位 1 ms tick：ceil(1e6 / rate_mhz)。
+ * @brief 将速率码转换为 1 ms tick 的采样周期，无效码返回 0。
  *
- * 向上取整使实际速率不高于标称速率。
+ * 周期为 ceil(1e6 / rate_millihz)，向上取整以保持实际速率不高于标称值。
  */
 static uint32_t rate_ticks(uint16_t code)
 {
@@ -151,7 +160,11 @@ static char const* status_label(ch_status_t status)
     }
 }
 
-/** @brief 仅在通道状态码变化时记录故障进入、退出或切换。 */
+/*----------------------------------------------------------------------------*/
+/* 状态日志与事件发布                                                         */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 仅在通道状态码变化时记录故障进入、清除或切换。 */
 static void log_status_transition(channel_ao_t* me, ch_status_t status)
 {
     if ( status == me->fault_status ) {
@@ -172,7 +185,7 @@ static void log_status_transition(channel_ao_t* me, ch_status_t status)
 }
 
 /**
- * @brief 发布一条 MEASURE_SIG 事件；非 OK 时工程值与前端量均置规范 NaN。
+ * @brief 发布 MEASURE_SIG；非 OK 时工程值与前端量均填规范 NaN。
  */
 static void publish(channel_ao_t* me,
                     float value,
@@ -192,7 +205,7 @@ static void publish(channel_ao_t* me,
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }
 
-/** @brief 发布故障状态；测量值与前端量由 publish() 统一填规范 NaN。 */
+/** @brief 发布故障事件；publish() 会用规范 NaN 替代两个 0.0f 占位值。 */
 static void publish_fault(channel_ao_t* me, ch_status_t status)
 {
     publish(me, 0.0f, 0.0f, status);
@@ -212,8 +225,12 @@ static void publish_applied(channel_ao_t* me, uint8_t applied)
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }
 
+/*----------------------------------------------------------------------------*/
+/* 断线检测与采样                                                             */
+/*----------------------------------------------------------------------------*/
+
 /**
- * @brief 启动一轮断线检测并 arm 检查定时器；失败走 fail-stop 降级事件。
+ * @brief 启动断线检测并设置检查期限；失败时上报故障、降级并自投 DETECT_ABORT_SIG。
  */
 static void start_detection(channel_ao_t* me)
 {
@@ -232,7 +249,7 @@ static void start_detection(channel_ao_t* me)
 }
 
 /**
- * @brief 一次采样步骤：读取、滤波、转换、发布。
+ * @brief 执行一次测量并发布工程值与未校准前端量 M。
  */
 static void do_sample(channel_ao_t* me)
 {
@@ -247,7 +264,7 @@ static void do_sample(channel_ao_t* me)
     ch_type_t cal_slot;
 
     if ( me->wire != ANALOG_INPUT_WIRE_NORMAL ) {
-        /* 断线判定维持到下一次检查；发布口按状态置 NaN。 */
+        /* 断线结论锁存到下一次检查。 */
         publish_fault(me, wire_status_code((ch_type_t)me->cfg.type, me->wire));
         return;
     }
@@ -264,8 +281,7 @@ static void do_sample(channel_ao_t* me)
         return;
     }
 
-    /* 三道前置检查全过的样点才进窗；convert 失败的样点已进窗（超量程
-     * 恢复更快），故障早退分支永不进窗。 */
+    /* 断线/读取/CJC 故障不进窗；换算失败的样点已进窗，以加快超量程恢复。 */
     code = channel_filter_push(&me->filt, raw);
 
     ctx.cold_junction = me->cjc_temp;
@@ -297,7 +313,11 @@ static void do_sample(channel_ao_t* me)
     publish(me, result, frontend, CH_STATUS_OK);
 }
 
-/** @brief 暂存本通道待应用配置并投递 APPLY_SIG。 */
+/*----------------------------------------------------------------------------*/
+/* 配置应用与构造                                                             */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 缓存配置与工厂系数并投 APPLY_SIG，实际应用留到下一派发。 */
 static void stage_config(channel_ao_t* me, config_set_evt_t const* cfg_evt)
 {
     me->pending = cfg_evt->cfg;
@@ -316,7 +336,7 @@ static void disarm_all(channel_ao_t* me)
 /**
  * @brief 应用待生效配置：APPLY_SIG 重入步骤。
  *
- * @return 驱动接受该配置时返回 true。
+ * @return 接受配置时返回 true；失败上报硬件错误并保持未配置。
  */
 static bool apply_pending(channel_ao_t* me)
 {
@@ -393,21 +413,24 @@ void channel_ao_ctor(channel_ao_t* me,
     me->cfg.gain       = 1.0f;
     channel_cal_identity(&me->cal);
     me->pending = me->cfg;
-    /* 滤波参数编译期固定；α 按速率现算，apply 成功时还会复位重算。 */
+    /* 窗口与 τ 编译期固定，α 按采样速率现算。 */
     channel_filter_init(&me->filt, rate_millihz(me->cfg.rate_code));
 }
 
+/*----------------------------------------------------------------------------*/
+/* 状态机                                                                     */
+/*----------------------------------------------------------------------------*/
+
 /**
- * @brief 顶层初始转换：订阅并驻留。
+ * @brief 顶层初始转换：订阅配置与冷端事件，再进入 Unconfigured。
  *
- * 这里不发布状态 1：启动加载的发布将早于 AoModbus 的订阅而被丢弃。镜像
- * 初值（status = 1）才是该机制（docs/ao/channel_ao.md）。
+ * 不发布状态 1：初始转换先于 AoModbus 启动，此时发布会丢失；未配置镜像已在
+ * AoModbus 构造时初始化为状态 1。详见 docs/ao/channel_ao.md。
  */
 static QState channel_ao_initial(channel_ao_t* const me, void const* const par)
 {
     Q_UNUSED_PAR(par);
 
-    /* 订阅在初始转换中完成（QP/C 示例风格）。 */
     QActive_subscribe(Q_ACTIVE_UPCAST(me), CONFIG_SET_SIG);
     QActive_subscribe(Q_ACTIVE_UPCAST(me), CJC_SIG);
 
@@ -441,8 +464,8 @@ static QState channel_ao_root(channel_ao_t* const me, QEvt const* const e)
 /**
  * @brief Unconfigured：无生效配置，改配闸门。
  *
- * 唯一出边是 APPLY_SIG。此处从不 arm 定时器，因此迟到的定时器事件必然
- * 落入本状态并被忽略（channel_ao.md 第 6 节）。
+ * 唯一出边是 APPLY_SIG。此处从不设置定时器，因此迟到的定时器事件必然
+ * 落入本状态并被忽略；竞态论证见 docs/ao/channel_ao.md 第 6 节。
  */
 static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const e)
 {
@@ -450,7 +473,6 @@ static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const 
 
     switch ( e->sig ) {
         case Q_ENTRY_SIG: {
-            /* 无条件撤防；撤防已停止的定时器无副作用。 */
             disarm_all(me);
             status = Q_HANDLED();
             break;
@@ -464,7 +486,7 @@ static QState channel_ao_unconfigured(channel_ao_t* const me, QEvt const* const 
             } else {
                 status = Q_UNHANDLED();
             }
-            /* 连续改配合并到最新的待应用配置。 */
+            /* 新 CONFIG_SET 覆盖 pending，已投递的 APPLY_SIG 不撤消。 */
             break;
         }
         case APPLY_SIG: {
@@ -494,7 +516,7 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
 
     switch ( e->sig ) {
         case Q_INIT_SIG: {
-            /* 初始目标由已配置的输入类型决定。 */
+            /* TC/PT100 先检查断线，其余类型直接等待转换稳定。 */
             status = detectable(me)
                          ? Q_TRAN(&channel_ao_detecting)
                          : Q_TRAN(&channel_ao_settling);
@@ -504,11 +526,8 @@ static QState channel_ao_working(channel_ao_t* const me, QEvt const* const e)
             config_set_evt_t const* cfg_evt = Q_EVT_CAST(config_set_evt_t);
 
             if ( cfg_evt->ch == me->ch ) {
-                /*
-                 * 改配隔离。先撤防再投递 APPLY_SIG：若某个节拍落在投递与
-                 * 撤防之间，迟到的 SETTLE 会排在 APPLY_SIG 之后入队并到达
-                 * 重入后的叶子状态（channel_ao.md 第 6 节）。
-                 */
+                /* 改配须先撤防，再缓存并投 APPLY_SIG 转 Unconfigured；已入队的迟到期限
+                 * 先被 Unconfigured 忽略，不进入新测量状态。见 docs/ao/channel_ao.md 第 6 节。 */
                 disarm_all(me);
                 stage_config(me, cfg_evt);
                 status = Q_TRAN(&channel_ao_unconfigured);
@@ -626,7 +645,7 @@ static QState channel_ao_checking(channel_ao_t* const me, QEvt const* const e)
 }
 
 /**
- * @brief Broken：断线锁存子状态；1 s 单次重检后回 Checking。
+ * @brief Broken：断线锁存；1 s 到期后回 Checking 启动重检。
  */
 static QState channel_ao_broken(channel_ao_t* const me, QEvt const* const e)
 {

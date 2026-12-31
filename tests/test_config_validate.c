@@ -11,9 +11,14 @@
 #include "float_util.h"
 #include "reg_map.h"
 
+/*----------------------------------------------------------------------------*/
+/* 测试断言与辅助                                                             */
+/*----------------------------------------------------------------------------*/
+
 static int checks;
 static int failures;
 
+/** @brief 累计断言结果，失败时打印表达式与源码位置。 */
 #define CHECK(cond)                                                \
     do {                                                           \
         ++checks;                                                  \
@@ -49,6 +54,7 @@ static ch_config_t make_tc_cfg(void)
                     1.25f, 2.5f, -0.5f, 1.5f);
 }
 
+/** @brief 校验 TC 配置的归一化及 offset/gain 保留契约。 */
 static void check_valid_tc(uint8_t tc_type,
                            uint16_t rate_code)
 {
@@ -66,8 +72,18 @@ static void check_valid_tc(uint8_t tc_type,
     CHECK(cfg.gain == before.gain);
 }
 
+/** @brief 无效配置须返回 false 且保持输入逐字节不变。 */
+static void check_invalid_unchanged(const ch_config_t* input)
+{
+    ch_config_t cfg    = *input;
+    ch_config_t before = cfg;
+
+    CHECK(!channel_cfg_validate(&cfg));
+    CHECK(memcmp(&cfg, &before, sizeof(cfg)) == 0);
+}
+
 /*----------------------------------------------------------------------------*/
-/* 配置校验与边界                                                              */
+/* 配置校验与边界                                                             */
 /*----------------------------------------------------------------------------*/
 
 static void test_valid_tc(void)
@@ -108,15 +124,6 @@ static void test_non_tc_normalization(void)
             CHECK(cfg.gain == 0.75f);
         }
     }
-}
-
-static void check_invalid_unchanged(const ch_config_t* input)
-{
-    ch_config_t cfg    = *input;
-    ch_config_t before = cfg;
-
-    CHECK(!channel_cfg_validate(&cfg));
-    CHECK(memcmp(&cfg, &before, sizeof(cfg)) == 0);
 }
 
 static void test_invalid_configs(void)
@@ -179,7 +186,7 @@ static void test_nonfinite_floats(void)
 }
 
 /*----------------------------------------------------------------------------*/
-/* 从站地址范围                                                                */
+/* 从站地址范围                                                               */
 /*----------------------------------------------------------------------------*/
 
 static void test_addr_valid(void)
@@ -191,6 +198,10 @@ static void test_addr_valid(void)
     CHECK(!channel_cfg_addr_valid(241U));
     CHECK(!channel_cfg_addr_valid(65535U));
 }
+
+/*----------------------------------------------------------------------------*/
+/* 测试入口                                                                   */
+/*----------------------------------------------------------------------------*/
 
 int main(void)
 {

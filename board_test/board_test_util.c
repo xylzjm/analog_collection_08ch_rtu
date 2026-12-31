@@ -3,11 +3,39 @@
  * @brief board_test 命令行解析、十六进制转换与统一打印工具。
  */
 
-#include "board_test.h"
-
 #include "SEGGER_RTT.h"
 
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 共享常量                                                                   */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 非十六进制字符的解析哨兵。 */
 #define HEX_NIBBLE_INVALID 0xFFU
+
+/*----------------------------------------------------------------------------*/
+/* 内部辅助                                                                   */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 将单个十六进制字符转为半字节，非法字符返回哨兵。 */
+static uint8_t hex_nibble(char c)
+{
+    if ( (c >= '0') && (c <= '9') ) {
+        return (uint8_t)(c - '0');
+    }
+    if ( (c >= 'a') && (c <= 'f') ) {
+        return (uint8_t)((c - 'a') + 10U);
+    }
+    if ( (c >= 'A') && (c <= 'F') ) {
+        return (uint8_t)((c - 'A') + 10U);
+    }
+    return HEX_NIBBLE_INVALID;
+}
+
+/*----------------------------------------------------------------------------*/
+/* 命令行解析                                                                 */
+/*----------------------------------------------------------------------------*/
 
 uint8_t bt_str_eq(char const* a, char const* b)
 {
@@ -42,20 +70,6 @@ uint8_t bt_line_split(char* line, char* tok[], uint8_t max_tok)
         }
     }
     return n;
-}
-
-static uint8_t hex_nibble(char c)
-{
-    if ( (c >= '0') && (c <= '9') ) {
-        return (uint8_t)(c - '0');
-    }
-    if ( (c >= 'a') && (c <= 'f') ) {
-        return (uint8_t)((c - 'a') + 10U);
-    }
-    if ( (c >= 'A') && (c <= 'F') ) {
-        return (uint8_t)((c - 'A') + 10U);
-    }
-    return HEX_NIBBLE_INVALID;
 }
 
 uint8_t bt_hex_parse(char const* text, uint8_t* bytes, uint8_t max_bytes)
@@ -129,6 +143,10 @@ uint8_t bt_u32_parse(char const* text, uint32_t* value)
     return 1U;
 }
 
+/*----------------------------------------------------------------------------*/
+/* RTT 输出                                                                   */
+/*----------------------------------------------------------------------------*/
+
 void bt_error_print(void)
 {
     (void)SEGGER_RTT_printf(0U, "bad arguments (type help)\r\n");
@@ -167,12 +185,14 @@ void bt_fixed3_print(float value)
     uint8_t negative;
     float magnitude;
 
+    /* 自不等检测 NaN，避免浮点进入 RTT printf。 */
     if ( value != value ) {
         (void)SEGGER_RTT_printf(0U, "nan");
         return;
     }
     negative  = (value < 0.0f) ? 1U : 0U;
     magnitude = (negative != 0U) ? -value : value;
+    /* 显示上限同时拦截 Inf 与缩放溢出。 */
     if ( magnitude > 3000000.0f ) {
         (void)SEGGER_RTT_printf(0U, "inf");
         return;

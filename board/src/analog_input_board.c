@@ -1,11 +1,15 @@
-#include "analog_input_board.h"
+#include "at32f421_wk_config.h"
+#include "wk_system.h"
 
 #include "analog_input_convert.h"
 #include "board_pinmap.h"
 #include "float_util.h"
 
-#include "at32f421_wk_config.h"
-#include "wk_system.h"
+#include "analog_input_board.h"
+
+/*----------------------------------------------------------------------------*/
+/* 内部状态                                                                   */
+/*----------------------------------------------------------------------------*/
 
 /** @brief PT100 断线检测内部阶段（枚举仅在本 .c 可见）。 */
 typedef enum {
@@ -15,6 +19,13 @@ typedef enum {
     WIRE_DONE      /**< 本轮两相检测完成。 */
 } wire_phase_t;
 
+static analog_input_board_t instances[BOARD_CHANNEL_COUNT];
+
+/*----------------------------------------------------------------------------*/
+/* 硬件与配置辅助                                                             */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 把驱动状态映射到接口；回读校验失败按 IO 错误返回。 */
 static analog_input_status_t map_status(sig24131_status_t status)
 {
     switch ( status ) {
@@ -30,6 +41,7 @@ static analog_input_status_t map_status(sig24131_status_t status)
     return ANALOG_INPUT_ERR_IO;
 }
 
+/** @brief 设置前端开关电平，非零电平为高。 */
 static void write_switch(gpio_type* port,
                          uint16_t pin,
                          uint8_t level)
@@ -41,6 +53,7 @@ static void write_switch(gpio_type* port,
     }
 }
 
+/** @brief 切换输入前端；必须在写 ADC 配置之前完成。 */
 static void set_front_end(const analog_input_board_t* instance,
                           analog_input_type_t type)
 {
@@ -58,13 +71,14 @@ static void set_front_end(const analog_input_board_t* instance,
     write_switch(cv_pin->port, cv_pin->pin, cv_level);
 }
 
+/** @brief 按输入类型填写测量配置，保持 REF_EN=0。 */
 static void fill_config(sig24131_config_t* adc,
                         analog_input_type_t type)
 {
-    /* 所有输入类型保持 REF_EN=0（不驱动 REFP 节点）。 */
+    /* 默认配置关闭 REF_EN，避免驱动 REFP 节点。 */
     sig24131_default_config(adc);
 
-    /* 开启 SIG24131 快速启动模式（CONF0 bit18）。 */
+    /* 所有工作模式启用快速启动（CONF0 bit18）。 */
     adc->fast_startup = 1U;
     switch ( type ) {
         case ANALOG_INPUT_TYPE_THERMOCOUPLE:
@@ -102,6 +116,7 @@ static void fill_config(sig24131_config_t* adc,
     }
 }
 
+/** @brief 在测量配置上叠加断线检测设置。 */
 static void fill_break_config(sig24131_config_t* adc,
                               analog_input_type_t type)
 {
@@ -113,7 +128,7 @@ static void fill_break_config(sig24131_config_t* adc,
             adc->input_buffer_enable = 1U;
             adc->burnout_enable      = 1U;
             adc->vbias_enable        = 1U;
-            /* vbias=1 偏置＋GAIN_16：开路经 200 ms 即饱和到 0x7FFFFF（见 README）。 */
+            /* vbias 偏置与 GAIN_16 放大使开路迅速饱和；推导见 README。 */
             break;
 
         case ANALOG_INPUT_TYPE_PT100:
@@ -131,9 +146,9 @@ static void fill_break_config(sig24131_config_t* adc,
     }
 }
 
+/** @brief 用热电偶 NONE 哨兵区分未配置对象。 */
 static uint8_t is_configured(const analog_input_board_t* instance)
 {
-    /* THERMOCOUPLE + NONE 是构造函数留下的无效哨兵值。 */
     if ( instance->base.config.type != ANALOG_INPUT_TYPE_THERMOCOUPLE ) {
         return 1U;
     }
@@ -143,6 +158,7 @@ static uint8_t is_configured(const analog_input_board_t* instance)
                : 0U;
 }
 
+/** @brief 写入与构造函数一致的未配置哨兵。 */
 static void mark_unconfigured(analog_input_t* self)
 {
     self->config.type                = ANALOG_INPUT_TYPE_THERMOCOUPLE;
@@ -150,6 +166,7 @@ static void mark_unconfigured(analog_input_t* self)
     self->config.sample_rate_millihz = 0U;
 }
 
+/** @brief 仅热电偶与 PT100 支持断线检测。 */
 static uint8_t has_break_detection(analog_input_type_t type)
 {
     return (type == ANALOG_INPUT_TYPE_THERMOCOUPLE
@@ -158,19 +175,13 @@ static uint8_t has_break_detection(analog_input_type_t type)
                : 0U;
 }
 
-/** @brief 断线检测相统一数据率：固定 100 Hz。 */
+/** @brief 断线检测统一使用 100 Hz，不继承测量速率。 */
 static uint32_t detection_rate_millihz(void)
 {
     return ANALOG_INPUT_BOARD_RATE_100_HZ;
 }
 
-/**
- * @brief 配置变更后的转换等待时间，单位毫秒。
- *
- * @param rate_millihz 有效采样率，单位毫赫兹。
- * @return ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS 次转换所需毫秒数，
- *         向上取整。
- */
+/** @brief 配置变更后的转换等待毫秒数，按有效速率向上取整。 */
 static uint32_t settle_delay_ms(uint32_t rate_millihz)
 {
     return ((uint32_t)ANALOG_INPUT_BOARD_SETTLE_CONVERSIONS * 1000000U
@@ -178,12 +189,11 @@ static uint32_t settle_delay_ms(uint32_t rate_millihz)
            / rate_millihz;
 }
 
-/**
- * @brief 一次热电偶 burnout 检查的接线判定。
- *
- * @param sample_code 有符号 24 位转换码值。
- * @return 绝对值超出 TC 断线阈值时为 ANALOG_INPUT_WIRE_BROKEN，否则为正常。
- */
+/*----------------------------------------------------------------------------*/
+/* 断线判定                                                                   */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 热电偶开路判定：绝对码值超出阈值返回断线，否则正常。 */
 static analog_input_wire_status_t thermocouple_wire_status(int32_t sample_code)
 {
     if ( sample_code > ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD
@@ -193,23 +203,15 @@ static analog_input_wire_status_t thermocouple_wire_status(int32_t sample_code)
     return ANALOG_INPUT_WIRE_NORMAL;
 }
 
-/**
- * @brief 判断 PT100 单端检测相的原始码是否已正饱和。
- *
- * @param code 有符号 24 位转换码值。
- * @return 非零表示饱和，零表示未饱和。
- */
+/** @brief 判断 PT100 单端检测码是否达到正饱和阈值。 */
 static uint8_t rtd_wire_saturated(int32_t code)
 {
     return (code >= ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE) ? 1U : 0U;
 }
 
 /**
- * @brief 由 P/N 两相饱和标志判定 PT100 断线类型。
- *
- * @param p_sat P 相饱和标志（非零为饱和）。
- * @param n_sat N 相饱和标志（非零为饱和）。
- * @return 判定出的接线状态。
+ * @brief 按 P/N 两相饱和标志判定 PT100 接线状态。
+ * @note 两脚都饱和时，多线断统一归并为回流线断。
  */
 static analog_input_wire_status_t rtd_wire_classify(uint8_t p_sat,
                                                     uint8_t n_sat)
@@ -227,6 +229,10 @@ static analog_input_wire_status_t rtd_wire_classify(uint8_t p_sat,
     return ANALOG_INPUT_WIRE_BROKEN_RETURN;
 }
 
+/*----------------------------------------------------------------------------*/
+/* 接口操作                                                                   */
+/*----------------------------------------------------------------------------*/
+
 static analog_input_status_t configure(analog_input_t* self,
                                        const analog_input_config_t* config,
                                        uint32_t* first_conversion_delay_ms)
@@ -243,7 +249,6 @@ static analog_input_status_t configure(analog_input_t* self,
                        ? ANALOG_INPUT_BOARD_DEFAULT_SAMPLE_RATE_MILLIHZ
                        : config->sample_rate_millihz;
 
-    /* 本板规格上限为 100 Hz，尽管 SIG24131 可以更高。 */
     if ( rate_millihz > ANALOG_INPUT_BOARD_MAX_SAMPLE_RATE_MILLIHZ ) {
         return ANALOG_INPUT_ERR_UNSUPPORTED;
     }
@@ -256,12 +261,12 @@ static analog_input_status_t configure(analog_input_t* self,
     fill_config(&adc, config->type);
     adc.data_rate = data_rate;
 
-    /* 先切换开关：写 CONF1 会重新启动转换。 */
+    /* 先切换前端再写 CONF1；写配置会重新启动转换。 */
     set_front_end(instance, config->type);
 
     status = map_status(sig24131_write_config(instance->device, &adc));
     if ( status != ANALOG_INPUT_OK ) {
-        /* 器件可能只持有部分配置；丢弃已缓存的配置。 */
+        /* 配置写失败可能留下半写状态，丢弃缓存；恢复须重新 configure()。 */
         mark_unconfigured(self);
         instance->wire_phase = WIRE_IDLE;
         return status;
@@ -319,7 +324,7 @@ static analog_input_status_t convert(analog_input_t* self,
         return ANALOG_INPUT_ERR_CONVERSION;
     }
 
-    /* context.gain/offset 在本接口中承载工厂 k/b，不施加用户校准。 */
+    /* context.gain/offset 是工厂 k/b；用户校准由调用方施加。 */
     corrected = (frontend * context->gain) + context->offset;
     if ( !float_is_finite(corrected) ) {
         return ANALOG_INPUT_ERR_CONVERSION;
@@ -328,6 +333,10 @@ static analog_input_status_t convert(analog_input_t* self,
                                           self->config.thermocouple_type,
                                           corrected, context, measurement);
 }
+
+/*----------------------------------------------------------------------------*/
+/* 断线检测操作                                                               */
+/*----------------------------------------------------------------------------*/
 
 static analog_input_status_t enable_break_detection(analog_input_t* self,
                                                     uint32_t* first_check_delay_ms)
@@ -368,7 +377,7 @@ static analog_input_status_t enable_break_detection(analog_input_t* self,
         *first_check_delay_ms      = settle_delay_ms(detection_rate);
     } else {
         instance->wire_phase = WIRE_IDLE;
-        /* TC 检测相保守等待。 */
+        /* TC 等待覆盖 GAIN_16 开路饱和，为实测保守值（见 README）。 */
         *first_check_delay_ms = ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS;
     }
     return ANALOG_INPUT_OK;
@@ -394,7 +403,7 @@ static analog_input_status_t disable_break_detection(analog_input_t* self,
         return ANALOG_INPUT_ERR_STATE;
     }
 
-    /* 幂等：写回测量配置并复位阶段。 */
+    /* 恢复测量幂等；成功时清除两相检测状态。 */
     fill_config(&adc, self->config.type);
     adc.data_rate = data_rate;
 
@@ -435,7 +444,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
         if ( instance->wire_phase == WIRE_P ) {
             status = read_sample(self, &sample_code);
             if ( status != ANALOG_INPUT_OK ) {
-                /* 读失败不改配置。 */
+                /* 原始码读失败只复位阶段，不改配置；调用方负责恢复测量。 */
                 instance->wire_phase = WIRE_IDLE;
                 return status;
             }
@@ -448,7 +457,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
                 instance->wire_phase = WIRE_IDLE;
                 return ANALOG_INPUT_ERR_STATE;
             }
-            /* N 相对地：仅 mux_p 换成 AIN4。 */
+            /* 仅切换 mux_p；继承 P 相的参考、缓冲与激励配置。 */
             fill_break_config(&adc, ANALOG_INPUT_TYPE_PT100);
             adc.mux_p     = SIG24131_MUX_AIN4;
             adc.data_rate = data_rate;
@@ -480,7 +489,7 @@ static analog_input_status_t check_wire_break(analog_input_t* self,
         return ANALOG_INPUT_ERR_STATE;
     }
 
-    /* TC：单次读取即得结果。 */
+    /* 热电偶单次读取即得结果；读失败保留配置。 */
     status = read_sample(self, &sample_code);
     if ( status != ANALOG_INPUT_OK ) {
         instance->wire_phase = WIRE_IDLE;
@@ -499,7 +508,10 @@ static const analog_input_ops_t ops = {
     .check_wire_break        = check_wire_break,
 };
 
-static analog_input_board_t instances[BOARD_CHANNEL_COUNT];
+/*----------------------------------------------------------------------------*/
+/* 板级对象接口                                                               */
+/*----------------------------------------------------------------------------*/
+
 analog_input_status_t analog_input_board_ctor(uint8_t channel)
 {
     analog_input_board_t* instance;

@@ -1,13 +1,17 @@
-#include "i2c_soft_board.h"
-
 #include "at32f421_wk_config.h"
 #include "wk_system.h"
 
 #include "board.h"
 
+#include "i2c_soft_board.h"
+
 static i2c_soft_t i2c_bus;
 
-/* 开漏引脚：写 1 释放总线，库从不会主动拉高。 */
+/*----------------------------------------------------------------------------*/
+/* 端口与临界区回调                                                           */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 开漏写端口：写 1 释放总线，库不会主动拉高。 */
 static void sda_write(void* ctx, uint8_t level)
 {
     (void)ctx;
@@ -15,6 +19,7 @@ static void sda_write(void* ctx, uint8_t level)
                     (level != 0U) ? TRUE : FALSE);
 }
 
+/** @brief 软件 I2C 的 SCL 开漏写端口。 */
 static void scl_write(void* ctx, uint8_t level)
 {
     (void)ctx;
@@ -22,7 +27,7 @@ static void scl_write(void* ctx, uint8_t level)
                     (level != 0U) ? TRUE : FALSE);
 }
 
-/* 读取引脚而非输出锁存：释放的线由上拉电阻保持高电平。 */
+/** @brief 读实际引脚电平；释放的线由外部上拉保持高。 */
 static uint8_t sda_read(void* ctx)
 {
     (void)ctx;
@@ -31,6 +36,7 @@ static uint8_t sda_read(void* ctx)
                : 0U;
 }
 
+/** @brief 读实际 SCL 引脚电平，不使用输出锁存。 */
 static uint8_t scl_read(void* ctx)
 {
     (void)ctx;
@@ -39,25 +45,30 @@ static uint8_t scl_read(void* ctx)
                : 0U;
 }
 
-/* 基于 TMR6，因此在库中被屏蔽的边沿组内仍能工作。 */
+/** @brief 基于 TMR6 的位延时，在关中断的边沿组内仍可工作。 */
 static void delay_us(void* ctx, uint32_t us)
 {
     (void)ctx;
     wk_delay_us(us);
 }
 
-/* 与 QP 共享嵌套计数；见 board.h。 */
+/** @brief 进入与 QP 共享嵌套计数的临界区。 */
 static void critical_enter(void* ctx)
 {
     (void)ctx;
     board_critical_enter();
 }
 
+/** @brief 退出与 QP 共享嵌套计数的临界区。 */
 static void critical_exit(void* ctx)
 {
     (void)ctx;
     board_critical_exit();
 }
+
+/*----------------------------------------------------------------------------*/
+/* 板级总线接口                                                               */
+/*----------------------------------------------------------------------------*/
 
 i2c_soft_status_t i2c_soft_board_init(void)
 {
@@ -73,7 +84,7 @@ i2c_soft_status_t i2c_soft_board_init(void)
     config.critical.ctx   = NULL;
     config.critical.enter = critical_enter;
     config.critical.exit  = critical_exit;
-    /* 0 选择库默认的 5 us：标准模式有裕量。 */
+    /* 0 选择默认 5 us；更低半周期不受标准模式保证。 */
     config.half_period_us = 0U;
 
     status = i2c_soft_ctor(&i2c_bus, &config);

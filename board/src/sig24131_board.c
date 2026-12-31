@@ -1,20 +1,32 @@
-#include "sig24131_board.h"
-#include "board.h"
-#include "board_pinmap.h"
+#include <stddef.h>
+#include <stdint.h>
 
 #include "at32f421_wk_config.h"
 #include "wk_system.h"
+
+#include "board.h"
+#include "board_pinmap.h"
+
+#include "sig24131_board.h"
+
+/*----------------------------------------------------------------------------*/
+/* 传输时序与状态                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief SPI 标志超时，单位为板级节拍毫秒。 */
 #define SPI_TRANSFER_TIMEOUT_TICKS 10U
 
 /** @brief 片选拉低到首字节时钟的建立时间。
- *  手册 t8 只要求 50 ns，但实测芯片侧 CS 下降沿滞后约 37 us 且带阈值回弹；
- *  回弹期间芯片 SPI 接口被反复复位，响应位计数错位（读回逐次滑窗乱码）。
- *  位拍实测 100 us 可盖过回弹；上板配置写+回读压测 51/51 全过，取 100 us。 */
+ *  手册 t8 仅要求 50 ns，但实际 CS 路径带回弹，过早起时钟会使位计数错位；
+ *  100 us 为覆盖回弹的实测取值，推导与压测记录见 README。 */
 #define CS_SETUP_DELAY_US 100U
 
+/** @brief 已装配通道的驱动对象，板级拥有存储。 */
 static sig24131_t devices[BOARD_CHANNEL_COUNT];
+
+/*----------------------------------------------------------------------------*/
+/* SPI 传输与片选端口                                                         */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 等 SPI 标志置位，超时返回 SIG24131_ERR_IO。 */
 static sig24131_status_t wait_flag_set(uint32_t flag)
@@ -46,6 +58,7 @@ static sig24131_status_t wait_flag_clear(uint32_t flag)
     return SIG24131_OK;
 }
 
+/** @brief 全双工传输一帧，清接收残留并等待末位移出。 */
 static sig24131_status_t spi_transfer(void* ctx,
                                       const uint8_t* tx,
                                       uint8_t* rx,
@@ -59,8 +72,7 @@ static sig24131_status_t spi_transfer(void* ctx,
         return SIG24131_ERR_ARG;
     }
 
-    /* 清掉上一帧残留的接收字节：否则首次读取到残留值后，整帧的读窗口错后
-     * 一个字节，末字节也发不出去（4 字节帧只出 24 个时钟）。 */
+    /* 先清上一帧残留，否则读窗口错后一个字节，末字节少一个时钟。 */
     while ( spi_i2s_flag_get(SPI1, SPI_I2S_RDBF_FLAG) != RESET ) {
         (void)spi_i2s_data_receive(SPI1);
     }
@@ -85,6 +97,7 @@ static sig24131_status_t spi_transfer(void* ctx,
     return wait_flag_clear(SPI_I2S_BF_FLAG);
 }
 
+/** @brief 拉低片选并按硬件路径等待建立。 */
 static sig24131_status_t cs_assert(void* ctx)
 {
     const board_pin_binding_t* cs;
@@ -99,6 +112,7 @@ static sig24131_status_t cs_assert(void* ctx)
     return SIG24131_OK;
 }
 
+/** @brief 拉高片选，结束当前帧。 */
 static sig24131_status_t cs_release(void* ctx)
 {
     const board_pin_binding_t* cs;
@@ -110,6 +124,10 @@ static sig24131_status_t cs_release(void* ctx)
     gpio_bits_set(cs->port, cs->pin);
     return SIG24131_OK;
 }
+
+/*----------------------------------------------------------------------------*/
+/* 板级驱动接口                                                               */
+/*----------------------------------------------------------------------------*/
 
 sig24131_status_t sig24131_board_ctor(uint8_t channel)
 {
@@ -170,7 +188,8 @@ sig24131_status_t sig24131_board_reset_all(void)
         }
     }
 
-    /* 先发出所有复位，然后为每个器件统一等待一次。 */
+    /* 不提前返回，确保所有已装配器件都收到复位；保留首个失败状态。
+     * 所有复位命令发出后，共享一次 SIG24131_RESET_DELAY_MS 稳定等待。 */
     wk_delay_ms(SIG24131_RESET_DELAY_MS);
     return result;
 }

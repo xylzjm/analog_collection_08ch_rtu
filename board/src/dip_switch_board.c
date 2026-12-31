@@ -1,6 +1,6 @@
-#include "dip_switch_board.h"
-
 #include "board_pinmap.h"
+
+#include "dip_switch_board.h"
 
 static dip_switch_t device;
 

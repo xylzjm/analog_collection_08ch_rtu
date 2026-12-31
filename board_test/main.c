@@ -1,21 +1,23 @@
 /**
  * @file main.c
- * @brief board_test 板上驱动测试固件入口与 RTT 命令树。
+ * @brief board_test 固件入口与 RTT 命令树。
  *
- * 单镜像多用例：命令经 SEGGER RTT 通道 0 收发，运行期字符串全部为英文
- * ASCII。主菜单下执行某个 *_test 命令进入对应子命令上下文，子上下文内
- * 用 help 查看子命令、back 返回主菜单；退出子上下文时统一复位外设与引脚。
- * 初始化路径为 RTT、时钟、TMR6 时基，另启用 1 ms SysTick 为驱动层
- * board_tick_get() 的传输超时提供时基。
+ * RTT 通道 0 收发；初始化顺序与 help/back 约定见 board_test/README.md。
  */
 
 #include "SEGGER_RTT.h"
 
 #include "at32f421_wk_config.h"
-#include "board_pinmap.h"
-#include "board_test.h"
-#include "dip_switch_board.h"
 #include "wk_system.h"
+
+#include "board_pinmap.h"
+#include "dip_switch_board.h"
+
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 命令上下文                                                                 */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 子命令上下文描述。 */
 typedef struct {
@@ -25,6 +27,7 @@ typedef struct {
     void (*leave)(void);                     /**< 退出上下文时的清理函数。 */
 } test_context_t;
 
+/** @brief 六个子用例的命令、回调与固定入口顺序。 */
 static const test_context_t contexts[] = {
     {"spi_test", spi_test_help, spi_test_exec, spi_test_leave},
     {"i2c_test", i2c_test_help, i2c_test_exec, i2c_test_leave},
@@ -39,7 +42,11 @@ static const test_context_t contexts[] = {
 /** @brief 当前活动的子上下文下标；-1 表示主菜单。 */
 static int32_t s_active_context = -1;
 
-/** @brief 实时诊断打印拨码电平与码；构造驱动不读 GPIO，本命令不锁存拨码。 */
+/*----------------------------------------------------------------------------*/
+/* 命令处理                                                                   */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 实时读取拨码电平与码，不锁存；驱动构造本身不读 GPIO。 */
 static void addr_print(void)
 {
     const board_pin_binding_t* pin;
@@ -70,6 +77,7 @@ static void addr_print(void)
     (void)SEGGER_RTT_printf(0U, "addr: code=%u (live)\r\n", (unsigned)code);
 }
 
+/** @brief 按固定顺序打印英文 ASCII 主菜单与子用例入口。 */
 static void main_help_print(void)
 {
     (void)SEGGER_RTT_printf(0U, "board_test commands:\r\n");
@@ -93,11 +101,7 @@ static void main_help_print(void)
         0U, "enter a test name, then type help or back\r\n");
 }
 
-/**
- * @brief 执行一行完整命令。
- *
- * @param line 以 NUL 结尾的可改写命令行。
- */
+/** @brief 按活动上下文路由命令，返回主菜单前执行子用例清理。 */
 static void cmd_exec(char* line)
 {
     char* tok[4];
@@ -212,10 +216,14 @@ static void command_loop(void)
     }
 }
 
+/*----------------------------------------------------------------------------*/
+/* 固件入口                                                                   */
+/*----------------------------------------------------------------------------*/
+
 /**
- * @brief board_test 固件入口：初始化基础时基与 RTT 后进入命令循环。
+ * @brief 初始化基础时基与 RTT，然后进入命令循环。
  *
- * @return 不返回。
+ * @note 初始化顺序见 board_test/README.md，正常路径不返回。
  */
 int main(void)
 {

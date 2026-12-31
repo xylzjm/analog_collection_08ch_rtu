@@ -4,8 +4,9 @@
 #include <stdint.h>
 
 #include "analog_input.h"
-#include "analog_input_board.h"
 #include "float_util.h"
+
+#include "analog_input_board.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,12 +15,13 @@ extern "C" {
 /**
  * @file analog_input_convert.h
  * @brief 板级电气常量与纯数学转换公式，仅头文件实现。
- *
- * 本头不读取模拟输入对象/config/ops，也不执行完整采样调用管线。板级
- * ops->convert 位于 analog_input_board.c，负责 raw→M→M'=M*k+b→工程量；
- * context.gain/offset 在板级实现中承载工厂 k/b。用户 gain/offset 由 channel_ao
- * 在 analog_input_convert() 返回后施加。公共数学出口的结果必须有限。
+ * @note 不访问对象/config/ops；M、工厂 k/b 与用户校准的边界见 README，
+ *       完整转换管线拒绝非有限结果。
  */
+
+/*----------------------------------------------------------------------------*/
+/* 电气常量                                                                   */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 有符号 24 位转换的满量程码值。 */
 #define FULL_SCALE_CODE 8388608.0f
@@ -29,6 +31,10 @@ extern "C" {
 #define CURRENT_SPAN_HIGH_MA 20.0f
 #define VOLTAGE_SPAN_LOW_V   0.0f
 #define VOLTAGE_SPAN_HIGH_V  10.0f
+
+/*----------------------------------------------------------------------------*/
+/* 纯数学转换                                                                 */
+/*----------------------------------------------------------------------------*/
 
 /**
  * @brief 按给定的已编程增益把一个 ADC 码值转换为伏特。
@@ -52,7 +58,7 @@ static inline float analog_input_convert_adc_volts(int32_t sample_code,
  * @param sample_code 有符号 24 位转换码值。
  * @param frontend 接收 M：TC 为不含冷端补偿的 mV，PT100 为 ohm，
  *        4-20 mA 为 mA，0-10 V 为 V。
- * @return 成功返回 ANALOG_INPUT_OK；空指针或未知输入类型返回 ERR_ARG。
+ * @return 成功返回 ANALOG_INPUT_OK；空指针或未知输入类型返回 ANALOG_INPUT_ERR_ARG。
  * @note M 在工厂 k/b 校正之前取得，工厂系数与用户 gain/offset 均不改变它。
  */
 static inline analog_input_status_t analog_input_convert_frontend(
@@ -103,7 +109,8 @@ static inline analog_input_status_t analog_input_convert_frontend(
  * @param frontend 工厂校正后的 M'，单位 mA 或 V。
  * @param context 用户线性缩放上下限；gain/offset 不在本函数使用。
  * @param measurement 接收工程量结果，不含用户 gain/offset。
- * @return ANALOG_INPUT_OK；空指针返回 ERR_ARG，输入或结果非有限返回 ERR_CONVERSION。
+ * @return ANALOG_INPUT_OK；空指针返回 ANALOG_INPUT_ERR_ARG，输入或结果非有限返回
+ *         ANALOG_INPUT_ERR_CONVERSION。
  * @note 量程外有意外推，使超量程保持可见而不是被裁剪。
  */
 static inline analog_input_status_t analog_input_convert_linear_frontend(
@@ -147,8 +154,8 @@ static inline analog_input_status_t analog_input_convert_linear_frontend(
  *
  * @param resistance 工厂校正后的 M'，单位 ohm。
  * @param measurement 接收温度，不含用户 gain/offset。
- * @return ANALOG_INPUT_OK；空指针、非有限/非正电阻或温度非有限、超出本板
- *         允许范围时，返回 ANALOG_INPUT_ERR_ARG / ERR_CONVERSION。
+ * @return ANALOG_INPUT_OK；空指针返回 ANALOG_INPUT_ERR_ARG；非有限/非正电阻，
+ *         或温度非有限、超出本板允许范围时，返回 ANALOG_INPUT_ERR_CONVERSION。
  * @note 范围检查仍使用既有 -200..600 °C 契约。
  */
 static inline analog_input_status_t analog_input_convert_pt100_resistance(
@@ -169,7 +176,6 @@ static inline analog_input_status_t analog_input_convert_pt100_resistance(
     if ( status != ANALOG_INPUT_OK ) {
         return status;
     }
-    /* 拒绝非有限或超范围的 PT100 值，而不是外推。 */
     if ( !float_is_finite(temperature)
          || (temperature < ANALOG_INPUT_BOARD_RTD_MIN_TEMPERATURE_C)
          || (temperature > ANALOG_INPUT_BOARD_RTD_MAX_TEMPERATURE_C) ) {
@@ -186,8 +192,8 @@ static inline analog_input_status_t analog_input_convert_pt100_resistance(
  * @param emf_mv 工厂校正后的 M'，单位 mV，不含冷端补偿。
  * @param context 携带冷端温度；gain/offset 不在本函数使用。
  * @param measurement 接收温度，不含用户 gain/offset。
- * @return 空指针返回 ERR_ARG，非有限输入或结果返回 ERR_CONVERSION，
- *         其余为组合转换状态。
+ * @return 空指针返回 ANALOG_INPUT_ERR_ARG，非有限输入或结果返回
+ *         ANALOG_INPUT_ERR_CONVERSION，其余为组合转换状态。
  */
 static inline analog_input_status_t analog_input_convert_thermocouple_emf(
     analog_input_thermocouple_type_t tc_type,
@@ -234,8 +240,8 @@ static inline analog_input_status_t analog_input_convert_thermocouple_emf(
  * @param corrected_frontend 已施加工厂 k/b 的 M'，单位随输入类型变化。
  * @param context 冷端温度与线性量程；gain/offset 不在本函数使用。
  * @param measurement 接收工程量，不含用户 gain/offset。
- * @return 空指针或未知输入类型返回 ERR_ARG，非有限输入/结果或超范围返回
- *         ERR_CONVERSION。
+ * @return 空指针或未知输入类型返回 ANALOG_INPUT_ERR_ARG，非有限输入/结果或
+ *         超范围返回 ANALOG_INPUT_ERR_CONVERSION。
  * @note 用户 gain/offset 由 channel_ao 在 analog_input_convert() 返回后施加。
  */
 static inline analog_input_status_t analog_input_convert_corrected(

@@ -8,9 +8,10 @@ extern "C" {
 #endif
 
 /**
- * @brief 从站构造配置中的平台部分（端口、缓冲区、波特率）。
- *        回调与身份字段保持清零，由 Modbus AO 填充。
+ * @brief 返回从站构造配置中的平台部分（端口、缓冲区、波特率）。
+ *
  * @return 指向文件内静态 const 配置的指针。
+ * @note 回调与身份字段保持清零，由 Modbus AO 在从站构造前填充。
  */
 const modbus_slave_config_t* modbus_slave_board_config(void);
 

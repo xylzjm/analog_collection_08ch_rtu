@@ -1,18 +1,23 @@
 #include <stdio.h>
 
 #include "SEGGER_RTT.h"
-#include "board.h"
 #include "elog.h"
 #include "qpc.h"
 
 #include "analog_input_board.h"
+#include "board.h"
+#include "dip_switch_board.h"
+#include "modbus_slave_board.h"
+#include "tmp75_board.h"
+
 #include "app.h"
 #include "channel_ao.h"
 #include "cold_junction_ao.h"
-#include "dip_switch_board.h"
 #include "modbus_ao.h"
-#include "modbus_slave_board.h"
-#include "tmp75_board.h"
+
+/*----------------------------------------------------------------------------*/
+/* 日志初始化                                                                 */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 将 EasyLogger 断言转接到项目错误处理函数。 */
 static void elog_assert_handler(char const* expr, char const* func, size_t line)
@@ -22,7 +27,7 @@ static void elog_assert_handler(char const* expr, char const* func, size_t line)
     Q_onError("EasyLogger", (int_t)line);
 }
 
-/** @brief 在任何日志之前初始化 SEGGER RTT 与 EasyLogger。 */
+/** @brief 初始化 RTT/EasyLogger 并桥接断言；必须早于 board_init()。 */
 static void log_init(void)
 {
     uint8_t level;
@@ -61,6 +66,10 @@ static QSubscrList subscrSto[MAX_SIG];
 static QF_MPOOL_EL(measure_evt_t) pool_a[APP_POOL_A_BLOCK_NUM];
 static QF_MPOOL_EL(config_set_evt_t) pool_b[APP_POOL_B_BLOCK_NUM];
 
+/*----------------------------------------------------------------------------*/
+/* 应用入口                                                                   */
+/*----------------------------------------------------------------------------*/
+
 int main(void)
 {
     uint8_t i;
@@ -90,12 +99,9 @@ int main(void)
     }
     cold_junction_ao_ctor(&cold_junction, tmp75_board_get_device());
 
-    /*
-     * 启动顺序：先通道，再 AoModbus（其启动加载向各通道发布
-     * CONFIG_SET_SIG），最后 AoColdJunction，使其首条 CJC_SIG 能到达
-     * 每个订阅者。每个活动对象都在自己的状态机初始转换中订阅（QP/C 示例
-     * 风格；QActive_start() 在 QASM_INIT 之前注册该 AO）。
-     */
+    /* 先启动通道订阅者，再由 AoModbus 加载/发布 CONFIG_SET_SIG；最后启动
+     * AoColdJunction，确保首条 CJC_SIG 到达全部订阅者。订阅在各 AO 初始转换内完成。
+     * 顺序理由见 docs/qp-application-design.md §8。 */
     for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
         QActive_start(Q_ACTIVE_UPCAST(&channels[i]),
                       Q_PRIO((uint8_t)(APP_PRIO_CH_FIRST + i), 0U),

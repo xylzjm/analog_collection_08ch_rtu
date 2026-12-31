@@ -3,16 +3,23 @@
  * @brief TMP75 板上温度传感器测试：配置、读温与合理性检查。
  */
 
-#include "board_test.h"
+#include <stddef.h>
 
 #include "SEGGER_RTT.h"
 
+#include "wk_system.h"
+
 #include "i2c_soft.h"
-#include "i2c_soft_board.h"
 #include "tmp75.h"
+
+#include "i2c_soft_board.h"
 #include "tmp75_board.h"
 
-#include "wk_system.h"
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 常量与会话状态                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief TMP75 合理温度下限（器件工作范围）。 */
 #define TMP75_TEST_MIN_C -40.0f
@@ -26,11 +33,20 @@
 /** @brief 连续读数允许的最大温漂，单位摄氏度。 */
 #define TMP75_TEST_MAX_SPREAD_C 2.0f
 
+/** @brief 温度测试会话已建立。 */
 static uint8_t s_ready;
+/** @brief 软件 I2C 初始化成功。 */
 static uint8_t s_bus_ok;
+/** @brief TMP75 驱动构造成功。 */
 static uint8_t s_dev_ok;
+/** @brief 地址探测结果；总线初始化失败时记 ERR_BUS，不执行探测。 */
 static i2c_soft_status_t s_probe_status;
 
+/*----------------------------------------------------------------------------*/
+/* 状态与配置辅助                                                             */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 将 TMP75 状态转为固定 RTT 文本，未知状态有统一兜底。 */
 static char const* tmp_status_name(tmp75_status_t status)
 {
     switch ( status ) {
@@ -43,6 +59,7 @@ static char const* tmp_status_name(tmp75_status_t status)
     return "ERR_UNKNOWN";
 }
 
+/** @brief 将软件 I2C 状态转为固定 RTT 文本，未知状态有统一兜底。 */
 static char const* i2c_status_name(i2c_soft_status_t status)
 {
     switch ( status ) {
@@ -54,6 +71,7 @@ static char const* i2c_status_name(i2c_soft_status_t status)
     return "ERR_UNKNOWN";
 }
 
+/** @brief 构造本用例固定的 12 位连续转换配置。 */
 static void tmp75_config_fill(tmp75_config_t* config)
 {
     tmp75_default_config(config);
@@ -64,6 +82,11 @@ static void tmp75_config_fill(tmp75_config_t* config)
     config->shutdown        = 0U;
 }
 
+/*----------------------------------------------------------------------------*/
+/* 会话与初始化                                                               */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 初始化总线并构造 TMP75，仅总线正常时探测地址。 */
 static void tmp75_setup(void)
 {
     bt_idle_all();
@@ -77,6 +100,7 @@ static void tmp75_setup(void)
     s_ready = 1U;
 }
 
+/** @brief 尽力恢复默认配置，再释放引脚并结束会话。 */
 static void tmp75_teardown(void)
 {
     tmp75_config_t config;
@@ -91,6 +115,7 @@ static void tmp75_teardown(void)
     }
 }
 
+/** @brief 首次交互时建立温度测试会话。 */
 static void ensure_ready(void)
 {
     if ( s_ready == 0U ) {
@@ -98,6 +123,7 @@ static void ensure_ready(void)
     }
 }
 
+/** @brief 分别报告总线就绪与探测状态，不把初始化成功当作 ACK。 */
 static void tmp75_ready_check_print(void)
 {
     (void)SEGGER_RTT_printf(0U, "i2c bus=%s addr=0x%02X probe=%s\r\n",
@@ -106,6 +132,7 @@ static void tmp75_ready_check_print(void)
                             i2c_status_name(s_probe_status));
 }
 
+/** @brief 写入测试配置，并等待驱动给出的最坏转换时间。 */
 static uint8_t tmp75_write_12bit(void)
 {
     tmp75_config_t config;
@@ -122,6 +149,15 @@ static uint8_t tmp75_write_12bit(void)
     return 1U;
 }
 
+/*----------------------------------------------------------------------------*/
+/* 读温与用例流程                                                             */
+/*----------------------------------------------------------------------------*/
+
+/**
+ * @brief 连续读温并打印，调用方保证 count 非零。
+ *
+ * @return 全部读成功返回 1，否则返回 0 且不更新可选极值。
+ */
 static uint8_t tmp75_read_samples(uint8_t count,
                                   float* min_out,
                                   float* max_out)
@@ -169,6 +205,7 @@ static uint8_t tmp75_read_samples(uint8_t count,
     return 1U;
 }
 
+/** @brief 打印配置与可读取的高低温限值。 */
 static void tmp75_config_print(void)
 {
     tmp75_t* dev;
@@ -201,6 +238,7 @@ static void tmp75_config_print(void)
     }
 }
 
+/** @brief 以三点读温做工作范围与温漂检查，随后结束会话。 */
 static void tmp75_run(void)
 {
     float min_c;
@@ -251,6 +289,10 @@ static void tmp75_run(void)
     }
     tmp75_teardown();
 }
+
+/*----------------------------------------------------------------------------*/
+/* 子命令入口                                                                 */
+/*----------------------------------------------------------------------------*/
 
 void tmp75_test_help(void)
 {

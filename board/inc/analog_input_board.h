@@ -4,13 +4,18 @@
 #include <stdint.h>
 
 #include "analog_input.h"
-#include "board_config.h"
 #include "sig24131.h"
+
+#include "board_config.h"
 #include "sig24131_board.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/*----------------------------------------------------------------------------*/
+/* 电气参数                                                                   */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 4-20 mA 输入的取样电阻。 */
 #define ANALOG_INPUT_BOARD_SHUNT_OHMS 200.0f
@@ -55,6 +60,10 @@ extern "C" {
 /** @brief PT100 激励电流。 */
 #define ANALOG_INPUT_BOARD_RTD_IDAC_CURRENT SIG24131_IDAC_500_UA
 
+/*----------------------------------------------------------------------------*/
+/* 采样率                                                                     */
+/*----------------------------------------------------------------------------*/
+
 /**
  * @brief 本板支持的采样率，单位毫赫兹。
  *
@@ -78,8 +87,7 @@ extern "C" {
 /**
  * @brief 本板可接受的最高采样率，单位毫赫兹。
  *
- * SIG24131 本身最高可运行在 9600 Hz，但本板仅按 100 Hz 规格设计：
- * 前端开关、8 通道轮询与遥测路径都以该上限为前提。
+ * @note 本板上限受前端开关、8 通道轮询与遥测链路约束（见 README）。
  */
 #define ANALOG_INPUT_BOARD_MAX_SAMPLE_RATE_MILLIHZ ANALOG_INPUT_BOARD_RATE_100_HZ
 
@@ -92,11 +100,15 @@ extern "C" {
 /** @brief 热电偶开路幅值阈值（检测相 gain=16；推导见 README）。 */
 #define ANALOG_INPUT_BOARD_BREAK_CODE_THRESHOLD 0x500000L
 
-/** @brief 热电偶断线检测相建立等待时间（ms，保守值）。 */
+/** @brief 热电偶断线检测相建立等待时间（ms，保守值；推导见 README）。 */
 #define ANALOG_INPUT_BOARD_TC_BREAK_SETTLE_MS 150U
 
-/** @brief PT100 单端检测相饱和阈值（2.2V，单位增益、内部 2.5V 基准）。 */
+/** @brief PT100 断线检测的正饱和码（2.2 V 阈值；推导见 README）。 */
 #define ANALOG_INPUT_BOARD_RTD_WIRE_SATURATION_CODE 0x70A3D7L
+
+/*----------------------------------------------------------------------------*/
+/* 板级对象接口                                                               */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 绑定到一个 SIG24131 通道的模拟输入对象。 */
 typedef struct {

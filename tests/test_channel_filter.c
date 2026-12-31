@@ -1,13 +1,9 @@
 /**
  * @file test_channel_filter.c
- * @brief 通道码值软件滤波纯模块（channel_filter）的宿主测试。
+ * @brief 中值+EMA 码值滤波的宿主测试（启用与直通双变体）。
  *
- * 同一源文件编译两次：默认（CHANNEL_FILTER_ENABLE=1）验证滤波行为，
- * run_host_tests.ps1 以 -DCHANNEL_FILTER_ENABLE=0 编译的
- * test_channel_filter_disabled 验证直通行为（两变体日志前缀不同，
- * 输出可区分）。对照实现用 double 复算
- * 同一定义的递推（中值窗口 CHANNEL_FILTER_WINDOW（默认 3）+ 一阶 EMA），
- * 毛刺/阶跃/边界另有解析锚点，不与被测实现共享代码。
+ * 同一源以 CHANNEL_FILTER_ENABLE=1/0 分别验证滤波与直通；独立 double 对照
+ * 与解析锚点验证同一递推契约，设计依据见 docs/ao/channel_ao.md 的滤波小节。
  */
 
 #include <math.h>
@@ -16,9 +12,14 @@
 
 #include "channel_filter.h"
 
+/*----------------------------------------------------------------------------*/
+/* 测试断言                                                                   */
+/*----------------------------------------------------------------------------*/
+
 static int checks;
 static int failures;
 
+/** @brief 累计断言结果，失败时打印表达式与源码位置。 */
 #define CHECK(cond)                                                \
     do {                                                           \
         ++checks;                                                  \
@@ -36,20 +37,20 @@ static int failures;
 
 static uint32_t lcg_state;
 
-/** @brief 播种伪随机序列（全测试共享，确定性）。 */
+/** @brief 为共享激励序列播种，保证可复现。 */
 static void lcg_seed(uint32_t seed)
 {
     lcg_state = seed;
 }
 
-/** @brief 下一个 24 位有符号码值（SIG24131 码值域）。 */
+/** @brief 生成 SIG24131 的 24 位有符号域激励码值。 */
 static int32_t next_code(void)
 {
     lcg_state = (lcg_state * 1103515245U) + 12345U;
     return (int32_t)((lcg_state >> 8) & 0xFFFFFFU) - 0x800000;
 }
 
-/** @brief 下一个中小幅度码值（±16777，float 递推无漂移）。 */
+/** @brief 生成中小幅度激励（±16777），降低 float 状态舍入影响。 */
 static int32_t next_small(void)
 {
     return next_code() / 500;
@@ -88,7 +89,7 @@ static double mediand(const double* values)
     return sorted[CHANNEL_FILTER_WINDOW / 2U];
 }
 
-/** @brief 对照实现复位（α 由调用方给定）。 */
+/** @brief 复位 double 对照状态，α 由调用方给定。 */
 static void ref_init(double alpha)
 {
     ref_alpha = alpha;
@@ -96,7 +97,7 @@ static void ref_init(double alpha)
     ref_ema   = 0.0;
 }
 
-/** @brief 对照实现推入：预填/滑窗 + 中值 + EMA，输出不取整。 */
+/** @brief 对照递推不取整，避免共享被测实现的取整行为。 */
 static double ref_push(double x)
 {
     double med;
@@ -161,12 +162,10 @@ static void test_alpha_bounds(void)
 }
 
 /**
- * @brief 阶跃响应落定样本数对照 τ = 0.2 s 解析值（多速率档）。
+ * @brief 阶跃 95 % 落定样本数对照解析值（τ = 0.2 s，多速率档）。
  *
- * 中值级使阶跃延后 (CHANNEL_FILTER_WINDOW-1)/2 拍到达 EMA；第 k 个 EMA 阶跃拍
- * 残差 = (1-α)^k，95 % 落定拍数 = ceil(ln 0.05 / ln(1-α))，总落定样本数 =
- * 该值 + (CHANNEL_FILTER_WINDOW-1)/2（窗口 3 时 + 1）。
- * τR ≫ 1 时折算时间 ≈ 3τ = 0.6 s；低速档离散修正显著（已知接受项）。
+ * 解析值计入中值延迟 (CHANNEL_FILTER_WINDOW-1)/2 拍及低速档离散修正；
+ * τR ≫ 1 时另核对 3τ = 0.6 s，设计依据见 docs/ao/channel_ao.md 的滤波小节。
  */
 static void test_step_settle(void)
 {
@@ -236,10 +235,10 @@ static void test_output_within_extremes(void)
 }
 
 /**
- * @brief 输出与 double 对照递推的偏差 ≤ 0.5 LSB（±0.5 LSB 量化界）。
+ * @brief 输出与 double 对照递推的量化偏差界限。
  *
- * 中小幅度码值下 float 状态无漂移，偏差就是取整本身。满量程处（2^23）
- * float 状态自身粒度约 1 LSB，见 channel_ao.md 滤波小节的接受项。
+ * 中小幅度下偏差来自取整（0.5 LSB），断言另留 0.01 LSB 容差。满量程（2^23）
+ * 处 float 状态粒度约 1 LSB，接受项见 docs/ao/channel_ao.md 的“软件滤波”。
  */
 static void test_quantization_bound(void)
 {
@@ -286,13 +285,10 @@ static void test_reset_refill(void)
 }
 
 /**
- * @brief 仿射交换性：单调线性映射下先滤码再换算 ≡ 先换算再滤值。
+ * @brief 验证正向仿射下的滤波交换性：先滤码再换算与先换算再 double 滤波。
  *
- * 路径 1 = g·push(code) + b（固件路径）；路径 2 = 对 g·code+b 直接走
- * double 对照滤波。中值对增调仿射可交换、EMA 线性，两者差异只来自
- * 码值域取整（|g|·0.5 LSB）与 float 舍入。末尾的敏感性断言要求输出至少
- * 一拍 ≠ 原始码值——恒等实现下 out == code 恒成立、交换性恒过，该断言使
- * 整组用例可证伪恒等实现。
+ * 中值对增调仿射可交换、EMA 线性；断言计入码值域取整（|g|·0.5 LSB）
+ * 与 float 舍入，末尾变化计数防止恒等实现使检查空过。
  */
 static void test_affine_commutativity(void)
 {
@@ -327,7 +323,7 @@ static void test_affine_commutativity(void)
 /* 直通                                                                       */
 /*----------------------------------------------------------------------------*/
 
-/** @brief 总开关关闭：push() 原样返回码值，init/reset 编译为 no-op。 */
+/** @brief 总开关关闭时 push() 直通，init/reset 为 no-op。 */
 static void test_pass_through(void)
 {
     channel_filter_t f;
@@ -359,6 +355,8 @@ static void test_pass_through(void)
 #endif
 
 /*----------------------------------------------------------------------------*/
+/* 测试入口                                                                   */
+/*----------------------------------------------------------------------------*/
 
 int main(void)
 {
@@ -377,7 +375,7 @@ int main(void)
 #if ( CHANNEL_FILTER_ENABLE != 0 )
     printf("test_channel_filter: %d checks, %d failures\n", checks, failures);
 #else
-    /* 变体可区分的日志前缀（run_host_tests.ps1 只看退出码，不受影响）。 */
+    /* 日志前缀区分两个编译变体。 */
     printf("test_channel_filter_disabled: %d checks, %d failures\n", checks, failures);
 #endif
     return (failures == 0) ? 0 : 1;

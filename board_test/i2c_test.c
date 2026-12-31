@@ -3,15 +3,21 @@
  * @brief 软件 I2C 总线测试：空闲线电平、地址扫描、位拍与总线恢复。
  */
 
-#include "board_test.h"
-#include "i2c_soft.h"
-#include "i2c_soft_board.h"
-
 #include "SEGGER_RTT.h"
 
 #include "at32f421_wk_config.h"
 #include "wk_gpio.h"
 #include "wk_system.h"
+
+#include "i2c_soft.h"
+
+#include "i2c_soft_board.h"
+
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 常量与会话状态                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 标准 7 位地址扫描范围的起点。 */
 #define I2C_TEST_SCAN_FIRST 0x08U
@@ -26,9 +32,16 @@
 /** @brief 软件 I2C 默认位半周期（微秒）。 */
 #define I2C_TEST_HALF_PERIOD_US 5U
 
+/** @brief 交互会话已建立；init 失败后仍允许执行恢复诊断。 */
 static uint8_t s_ready;
+/** @brief 最近一次软件 I2C 初始化结果。 */
 static i2c_soft_status_t s_init_status;
 
+/*----------------------------------------------------------------------------*/
+/* 总线状态与会话管理                                                         */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 将软件 I2C 状态转为固定 RTT 文本，未知状态有统一兜底。 */
 static char const* i2c_status_name(i2c_soft_status_t status)
 {
     switch ( status ) {
@@ -40,6 +53,7 @@ static char const* i2c_status_name(i2c_soft_status_t status)
     return "ERR_UNKNOWN";
 }
 
+/** @brief 恢复引脚并初始化总线；错误仅报告，保留恢复诊断入口。 */
 static void i2c_setup(void)
 {
     bt_idle_all();
@@ -51,6 +65,7 @@ static void i2c_setup(void)
     }
 }
 
+/** @brief 仅释放本用例建立的总线会话，恢复 GPIO 空闲态。 */
 static void i2c_teardown(void)
 {
     if ( s_ready != 0U ) {
@@ -59,6 +74,7 @@ static void i2c_teardown(void)
     }
 }
 
+/** @brief 复用已建立会话；仅首次交互才执行 setup。 */
 static void ensure_ready(void)
 {
     if ( s_ready == 0U ) {
@@ -66,11 +82,13 @@ static void ensure_ready(void)
     }
 }
 
+/** @brief 将总线线电平转为 1=释放、0=拉低。 */
 static uint8_t line_read(gpio_type* port, uint16_t pin)
 {
     return (gpio_input_data_bit_read(port, pin) != RESET) ? 1U : 0U;
 }
 
+/** @brief 从 GPIO 独立回读 SDA/SCL，不从缓存推导电平。 */
 static void i2c_pins_print(void)
 {
     (void)SEGGER_RTT_printf(0U, "i2c sda=%u scl=%u\r\n",
@@ -80,6 +98,11 @@ static void i2c_pins_print(void)
                                                 I2C_SCL_PIN));
 }
 
+/*----------------------------------------------------------------------------*/
+/* 总线操作与一键流程                                                         */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 仅将 ACK 计入 found，非 NACK 异常计入 errors。 */
 static void i2c_scan(void)
 {
     i2c_soft_t* bus;
@@ -107,6 +130,7 @@ static void i2c_scan(void)
                             (unsigned)found, (unsigned)errors);
 }
 
+/** @brief 释放开漏总线后，以固定半周期位拍 SCL。 */
 static void i2c_pulse(uint32_t count)
 {
     uint32_t i;
@@ -127,6 +151,7 @@ static void i2c_pulse(uint32_t count)
     (void)SEGGER_RTT_printf(0U, "pulse=%u done\r\n", (unsigned)count);
 }
 
+/** @brief 执行总线恢复，并报告结果与恢复后的线电平。 */
 static void i2c_recover(void)
 {
     i2c_soft_status_t status;
@@ -138,6 +163,11 @@ static void i2c_recover(void)
     i2c_pins_print();
 }
 
+/**
+ * @brief 自包含执行 init、扫描、位拍与恢复，最后结束会话。
+ *
+ * @note PASS 只要求 init 与 recover 成功；扫描计数另行报告。
+ */
 static void i2c_run(void)
 {
     i2c_soft_status_t recover_status;
@@ -162,6 +192,10 @@ static void i2c_run(void)
     }
     i2c_teardown();
 }
+
+/*----------------------------------------------------------------------------*/
+/* 子命令入口                                                                 */
+/*----------------------------------------------------------------------------*/
 
 void i2c_test_help(void)
 {

@@ -1,10 +1,14 @@
-#include "modbus_slave_board.h"
+#include "qpc.h"
 
 #include "at32f421_wk_config.h"
 
 #include "board.h"
 
-#include "qpc.h"
+#include "modbus_slave_board.h"
+
+/*----------------------------------------------------------------------------*/
+/* 板级绑定与缓冲区                                                           */
+/*----------------------------------------------------------------------------*/
 
 /** @brief TMR14 分辨率与 16 位周期上限。 */
 #define MB_TMR_TICK_US   10U
@@ -40,17 +44,15 @@ static uint8_t tx_buffer[MB_BUFFER_SIZE];
 
 static modbus_slave_t slave;
 
+/** @brief 切换 RS485 收发方向，保证 DE 与中断的先后顺序。 */
 static modbus_slave_status_t line_direction(void* ctx,
                                             uint8_t rx,
                                             uint8_t tx)
 {
     const line_ctx_t* b = (const line_ctx_t*)ctx;
 
-    /*
-     * 无论 wk_usart1_init() 留下何种外设状态，本端口都掌管接收窗口：
-     * RDBF 在第一次 direction(1, 0) 之前保持屏蔽，且核心在会话停止
-     * 期间丢弃每个字节，因此启动前的线路噪声无害。
-     */
+    /* 本端口拥有接收窗口：无论生成代码留下何种状态，启动前都屏蔽 RDBF。
+     * 核心在停止会话期间丢弃字节，故首次 direction() 之前的线路噪声无害。 */
 
     if ( rx != 0U && tx != 0U ) {
         return MODBUS_SLAVE_ERR_ARG;
@@ -73,7 +75,6 @@ static modbus_slave_status_t line_direction(void* ctx,
         usart_interrupt_enable(b->uart, USART_TDC_INT, TRUE);
         usart_interrupt_enable(b->uart, USART_TDBE_INT, TRUE);
     } else {
-
         usart_interrupt_enable(b->uart, USART_RDBF_INT, FALSE);
         usart_receiver_enable(b->uart, FALSE);
         usart_interrupt_enable(b->uart, USART_TDBE_INT, FALSE);
@@ -85,6 +86,7 @@ static modbus_slave_status_t line_direction(void* ctx,
     return MODBUS_SLAVE_OK;
 }
 
+/** @brief 发送一个字节；核心在 TXE 中断中调用。 */
 static modbus_slave_status_t line_put_byte(void* ctx, uint8_t byte)
 {
     const line_ctx_t* b = (const line_ctx_t*)ctx;
@@ -93,6 +95,7 @@ static modbus_slave_status_t line_put_byte(void* ctx, uint8_t byte)
     return MODBUS_SLAVE_OK;
 }
 
+/** @brief 发送末尾字节后关闭 TXE，TC 回调负责收尾。 */
 static modbus_slave_status_t line_tx_done(void* ctx)
 {
     const line_ctx_t* b = (const line_ctx_t*)ctx;
@@ -101,18 +104,14 @@ static modbus_slave_status_t line_tx_done(void* ctx)
     return MODBUS_SLAVE_OK;
 }
 
+/** @brief 重装单周期超时，并将计数钳制到 16 位范围内。 */
 static modbus_slave_status_t timer_arm(void* ctx, uint32_t timeout_us)
 {
     const timer_ctx_t* t = (const timer_ctx_t*)ctx;
     uint32_t ticks;
 
-    /*
-     * 定时器遵循同样的归属规则：无论 wk_tmr14_init() 留下何种状态
-     * （单周期模式下计数器自行停止），本入口都会先停止并清除再重新
-     * 编程，因此不会有残留的到期事件触发。
-     */
-
-    /* 钳制到 16 位周期；核心的超时预期都能容纳。 */
+    /* 不信任生成代码留下的定时器状态：先停止并清标志，再重新编程，
+     * 避免旧到期事件泄漏。核心超时均可容纳在 16 位周期内。 */
     ticks = (timeout_us + MB_TMR_TICK_US - 1U) / MB_TMR_TICK_US;
     if ( ticks == 0U ) {
         ticks = 1U;
@@ -131,6 +130,7 @@ static modbus_slave_status_t timer_arm(void* ctx, uint32_t timeout_us)
     return MODBUS_SLAVE_OK;
 }
 
+/** @brief 撤防并清除定时器溢出，防止旧事件泄漏。 */
 static modbus_slave_status_t timer_cancel(void* ctx)
 {
     const timer_ctx_t* t = (const timer_ctx_t*)ctx;
@@ -141,27 +141,25 @@ static modbus_slave_status_t timer_cancel(void* ctx)
     return MODBUS_SLAVE_OK;
 }
 
-/* 与 QP 共享嵌套计数；见 board.h。 */
+/** @brief 进入与 QP 共享嵌套计数的临界区。 */
 static void critical_enter(void* ctx)
 {
     (void)ctx;
     board_critical_enter();
 }
 
+/** @brief 退出与 QP 共享嵌套计数的临界区。 */
 static void critical_exit(void* ctx)
 {
     (void)ctx;
     board_critical_exit();
 }
 
-/** @brief 交给 AO 的构造配置平台部分：线路、定时器与临界区端口，
- *  收发缓冲区以及波特率。回调与身份保持清零；AO 在
- *  modbus_slave_ctor() 之前覆盖它们。
- */
-/*
- * 指定初始化器：库中 modbus_slave_config_t 的字段重排不得
- * 让本表被静默地重新绑定。
- */
+/*----------------------------------------------------------------------------*/
+/* 从站配置与接口                                                             */
+/*----------------------------------------------------------------------------*/
+
+/* 指定初始化器避免字段重排错绑；未列回调与身份保持清零，由 AO 在构造前补齐。 */
 static const modbus_slave_config_t slave_config = {
     .baudrate    = BOARD_MODBUS_BAUDRATE,
     .rx_buffer   = rx_buffer,
@@ -196,6 +194,10 @@ modbus_slave_t* modbus_slave_board_get(void)
     return &slave;
 }
 
+/*----------------------------------------------------------------------------*/
+/* 中断处理                                                                   */
+/*----------------------------------------------------------------------------*/
+
 void USART1_IRQHandler(void)
 {
     /* 先处理 RDBF：清除错误标志会读取 sts+dt，从而吞掉该字节。 */
@@ -206,7 +208,6 @@ void USART1_IRQHandler(void)
     }
 
     if ( usart_interrupt_flag_get(USART1, USART_TDBE_FLAG) != RESET ) {
-
         (void)modbus_slave_tx_ready(&slave);
     }
 

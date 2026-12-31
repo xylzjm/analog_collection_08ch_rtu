@@ -1,15 +1,14 @@
 /**
  * @file analog_input_test.c
- * @brief 模拟输入功能层测试：按类型配置并打印测量/断线检测( burnout )原始码。
+ * @brief 模拟输入功能层测试：原始码与 TC/PT100 断线检测。
  *
- * 本用例是新板断线阈值定标的量测台：操作员改变外部接线（开路/短路/接源）
- * 后执行 cfg+read 或 run，打印各状态下的 24 位原始码值；TC/PT100 还会对比
- * burnout 检测打开与关闭时的原始码与接线判定结果。
+ * 接线、输出字段、判定阈值与转换上下文约定见 board_test/README.md。
  */
 
-#include "board_test.h"
-
 #include "SEGGER_RTT.h"
+
+#include "wk_gpio.h"
+#include "wk_system.h"
 
 #include "analog_input.h"
 #include "analog_input_board.h"
@@ -17,8 +16,11 @@
 #include "board_pinmap.h"
 #include "sig24131_board.h"
 
-#include "wk_gpio.h"
-#include "wk_system.h"
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 常量与会话状态                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 默认采样率 10 Hz 下两次读数的间隔，单位毫秒。 */
 #define ANALOG_TEST_SAMPLE_WAIT_MS 100U
@@ -26,11 +28,20 @@
 /** @brief 热端补偿默认冷端温度，单位摄氏度。 */
 #define ANALOG_TEST_COLD_JUNCTION_C 25.0f
 
+/** @brief 板级驱动会话已建立。 */
 static uint8_t s_ready;
+/** @brief 当前通道的类型配置已由 cfg 成功建立。 */
 static uint8_t s_configured;
+/** @brief 当前配置会话的通道，仅 s_configured 非零时有效。 */
 static uint8_t s_channel;
+/** @brief 当前配置会话的输入类型，仅 s_configured 非零时有效。 */
 static analog_input_type_t s_type;
 
+/*----------------------------------------------------------------------------*/
+/* 类型与转换上下文辅助                                                       */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 将模拟输入状态转换为 RTT 文本。 */
 static char const* analog_status_name(analog_input_status_t status)
 {
     switch ( status ) {
@@ -101,6 +112,11 @@ static uint8_t type_parse(char const* text, analog_input_type_t* type)
     return 0U;
 }
 
+/**
+ * @brief 构造显示 value 的转换上下文，工厂 k/b 固定为恒等 1/0。
+ *
+ * @note 不叠加用户校准；linear_min/max 只设置线性工程量的显示量程。
+ */
 static void fill_context(analog_input_conversion_context_t* context,
                          analog_input_type_t type)
 {
@@ -118,6 +134,11 @@ static void fill_context(analog_input_conversion_context_t* context,
     }
 }
 
+/*----------------------------------------------------------------------------*/
+/* 会话与前端开关                                                             */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 建立驱动会话并复位全部器件；ctor 错误仅报告，保留诊断入口。 */
 static void analog_setup(void)
 {
     sig24131_status_t sig_status;
@@ -143,6 +164,7 @@ static void analog_setup(void)
     s_ready      = 1U;
 }
 
+/** @brief 清理 MCU 侧外设并结束配置会话，不回写器件寄存器。 */
 static void analog_teardown(void)
 {
     if ( s_ready != 0U ) {
@@ -152,6 +174,7 @@ static void analog_teardown(void)
     s_configured = 0U;
 }
 
+/** @brief 复用已建立会话；仅首次交互才执行 setup。 */
 static void ensure_ready(void)
 {
     if ( s_ready == 0U ) {
@@ -159,11 +182,13 @@ static void ensure_ready(void)
     }
 }
 
+/** @brief 独立回读 COM/CV，不从输入配置推导电平。 */
 static uint8_t pin_read(gpio_type* port, uint16_t pin)
 {
     return (gpio_input_data_bit_read(port, pin) != RESET) ? 1U : 0U;
 }
 
+/** @brief 手动覆盖 COM/CV 输出电平，非 0 表示拉高。 */
 static void pin_write(gpio_type* port, uint16_t pin, uint8_t level)
 {
     if ( level != 0U ) {
@@ -173,6 +198,11 @@ static void pin_write(gpio_type* port, uint16_t pin, uint8_t level)
     }
 }
 
+/**
+ * @brief 读取或设置 COM/CV 的实际电平。
+ *
+ * @note 不改变已建立的配置会话；未 setup 时先建立驱动，configured 仍为 0。
+ */
 static void analog_sw_exec(char* tok[], uint8_t argc)
 {
     uint32_t channel;
@@ -216,6 +246,15 @@ static void analog_sw_exec(char* tok[], uint8_t argc)
         "note: manual levels overridden by next cfg/run; back resets them\r\n");
 }
 
+/*----------------------------------------------------------------------------*/
+/* 配置、测量与断线检测                                                       */
+/*----------------------------------------------------------------------------*/
+
+/**
+ * @brief 配置测量模式；TC 固定 K 型，采样率 0 沿用板级默认值。
+ *
+ * @note 命令入口与全通道循环已验证 channel，板级对象必然存在。
+ */
 static analog_input_status_t analog_configure_channel(
     uint8_t channel,
     analog_input_type_t type,
@@ -224,7 +263,6 @@ static analog_input_status_t analog_configure_channel(
     analog_input_config_t config;
     analog_input_t* object;
 
-    /* 命令入口与全通道循环已验证 channel，板级对象必然存在。 */
     object                     = analog_input_board_get(channel);
     config.type                = type;
     config.thermocouple_type   = (type == ANALOG_INPUT_TYPE_THERMOCOUPLE)
@@ -234,6 +272,11 @@ static analog_input_status_t analog_configure_channel(
     return analog_input_configure(object, &config, delay_ms);
 }
 
+/**
+ * @brief 从原始码计算 PT100 电阻或 TC 热电势，供诊断显示。
+ *
+ * @note 未做 PT100 温度换算或 TC 冷端补偿。
+ */
 static float raw_sensor_value(analog_input_type_t type, int32_t code)
 {
     float gain;
@@ -247,6 +290,11 @@ static float raw_sensor_value(analog_input_type_t type, int32_t code)
     return analog_input_convert_adc_volts(code, gain) * 1000.0f;
 }
 
+/**
+ * @brief 输出原始码、按需输出前端量与工程量，原始读失败返回 0。
+ *
+ * @note convert 失败仍输出原始码并返回 1，供台架诊断。
+ */
 static uint8_t report_measurement(uint8_t channel,
                                   analog_input_type_t type,
                                   char const* tag)
@@ -289,6 +337,11 @@ static uint8_t report_measurement(uint8_t channel,
     return 1U;
 }
 
+/**
+ * @brief 执行测量、断线检测与恢复对比；线性类型仅提示不支持。
+ *
+ * @note PT100 遵循 PENDING/wait_ms 契约，enable/disable 失败立即返回 0。
+ */
 static uint8_t report_break_compare(uint8_t channel, analog_input_type_t type)
 {
     analog_input_t* object;
@@ -362,6 +415,11 @@ static uint8_t report_break_compare(uint8_t channel, analog_input_type_t type)
     return ok;
 }
 
+/**
+ * @brief 对单通道或全通道执行自包含配置与读取，最后结束会话。
+ *
+ * @note 转换错误不判 FAIL；配置、原始读取或断线操作失败会判 FAIL。
+ */
 static void analog_run(analog_input_type_t type,
                        uint8_t channel,
                        uint8_t all_channels)
@@ -416,6 +474,7 @@ static void analog_run(analog_input_type_t type,
     analog_teardown();
 }
 
+/** @brief 复位并配置通道；成功后保存会话，再等待落定读取一次。 */
 static void analog_cfg(uint8_t channel, analog_input_type_t type)
 {
     uint32_t delay_ms;
@@ -446,6 +505,10 @@ static void analog_cfg(uint8_t channel, analog_input_type_t type)
     wk_delay_ms(delay_ms);
     (void)report_measurement(channel, type, "measure");
 }
+
+/*----------------------------------------------------------------------------*/
+/* 子命令入口                                                                 */
+/*----------------------------------------------------------------------------*/
 
 void analog_input_test_help(void)
 {

@@ -2,13 +2,8 @@
  * @file spi_test.c
  * @brief SPI1 总线层测试：片选 GPIO、SPI1 配置与原始全双工字节传输。
  *
- * 本用例只验证从 MCU 到片选脚的 SPI1 物理与总线路径，不涉及 SIG24131
- * 寄存器协议；协议与驱动层验证由 sig24131_test 负责。
+ * 只验证 MCU 侧总线路径，不涉及 SIG24131 协议；用例说明见 board_test/README.md。
  */
-
-#include "board.h"
-#include "board_pinmap.h"
-#include "board_test.h"
 
 #include "SEGGER_RTT.h"
 
@@ -16,6 +11,15 @@
 #include "wk_gpio.h"
 #include "wk_spi.h"
 #include "wk_system.h"
+
+#include "board.h"
+#include "board_pinmap.h"
+
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 常量与会话状态                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 原始传输的最大字节数。 */
 #define SPI_TEST_MAX_BYTES 16U
@@ -26,17 +30,26 @@
 /** @brief SPI1 标志等待超时，单位毫秒。 */
 #define SPI_TEST_TIMEOUT_MS 10U
 
+/** @brief SPI 测试会话已建立。 */
 static uint8_t s_ready;
+/** @brief 最近应用的 SPI1 模式。 */
 static uint8_t s_mode;
+/** @brief 最近应用的分频档，0..9 对应 DIV_2..DIV_1024。 */
 static uint8_t s_div;
+
+/*----------------------------------------------------------------------------*/
+/* 内部辅助与会话管理                                                         */
+/*----------------------------------------------------------------------------*/
 
 static void spi_pins_status_print(void);
 
+/** @brief 将片选 GPIO 读值转为 1/0 电平。 */
 static uint8_t pin_read(gpio_type* port, uint16_t pin)
 {
     return (gpio_input_data_bit_read(port, pin) != RESET) ? 1U : 0U;
 }
 
+/** @brief 设置片选电平，非 0 表示释放片选。 */
 static void cs_write(uint8_t index, uint8_t level)
 {
     const board_pin_binding_t* cs;
@@ -49,6 +62,7 @@ static void cs_write(uint8_t index, uint8_t level)
     }
 }
 
+/** @brief 应用模式与分频档，并更新供显示使用的缓存。 */
 static void spi_cfg_apply(uint8_t mode, uint8_t div)
 {
     static const spi_clock_polarity_type pol_tab[2] = {
@@ -83,6 +97,7 @@ static void spi_cfg_apply(uint8_t mode, uint8_t div)
     s_div  = div;
 }
 
+/** @brief 打印当前模式与基于 120 MHz 主频的时钟。 */
 static void spi_cfg_print(void)
 {
     (void)SEGGER_RTT_printf(0U, "spi mode=%u div=2^%u clk=%u kHz\r\n",
@@ -90,6 +105,7 @@ static void spi_cfg_print(void)
                             (unsigned)(120000UL >> (s_div + 1U)));
 }
 
+/** @brief 首次交互时建立总线，默认使用 mode 1、分频档 6。 */
 static void ensure_ready(void)
 {
     if ( s_ready == 0U ) {
@@ -99,6 +115,7 @@ static void ensure_ready(void)
     }
 }
 
+/** @brief 仅清理本用例建立的 SPI 会话。 */
 static void spi_teardown(void)
 {
     if ( s_ready != 0U ) {
@@ -107,6 +124,11 @@ static void spi_teardown(void)
     }
 }
 
+/*----------------------------------------------------------------------------*/
+/* 总线传输与用例流程                                                         */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 等待标志置位，超时基于毫秒节拍。 */
 static uint8_t spi_wait_flag_set(uint32_t flag)
 {
     uint32_t start_tick;
@@ -121,6 +143,7 @@ static uint8_t spi_wait_flag_set(uint32_t flag)
     return 1U;
 }
 
+/** @brief 等待标志清零，沿用同一毫秒超时契约。 */
 static uint8_t spi_wait_flag_clear(uint32_t flag)
 {
     uint32_t start_tick;
@@ -136,13 +159,9 @@ static uint8_t spi_wait_flag_clear(uint32_t flag)
 }
 
 /**
- * @brief 在指定片选上执行一次 SPI1 全双工传输。
+ * @brief 执行一次全双工传输，首字节前等待片选建立时间。
  *
- * @param index 片选序号。
- * @param tx    发送字节流。
- * @param rx    接收字节流输出。
- * @param len   字节数。
- * @return 全部标志等待成功返回 1，超时返回 0。
+ * @return 全部标志等待成功返回 1，超时返回 0；结束前始终释放片选。
  */
 static uint8_t spi_transfer(uint8_t index,
                             uint8_t const* tx,
@@ -177,6 +196,7 @@ static uint8_t spi_transfer(uint8_t index,
     return ok;
 }
 
+/** @brief 直接回读片选电平，不把 GPIO 设定当作实际释放。 */
 static void spi_pins_status_print(void)
 {
     const board_pin_binding_t* cs;
@@ -191,6 +211,7 @@ static void spi_pins_status_print(void)
     }
 }
 
+/** @brief 解析片选参数；"a" 表示全部通道。 */
 static uint8_t cs_arg_parse(char const* text, uint8_t* index, uint8_t* all)
 {
     if ( bt_str_eq(text, "a") != 0U ) {
@@ -206,6 +227,7 @@ static uint8_t cs_arg_parse(char const* text, uint8_t* index, uint8_t* all)
     return 0U;
 }
 
+/** @brief 执行两字节传输；传输完成且片选释放才判为 PASS。 */
 static void spi_run(uint8_t channel)
 {
     uint8_t tx[2] = {0x00U, 0x00U};
@@ -238,6 +260,10 @@ static void spi_run(uint8_t channel)
     }
     spi_teardown();
 }
+
+/*----------------------------------------------------------------------------*/
+/* 子命令入口                                                                 */
+/*----------------------------------------------------------------------------*/
 
 void spi_test_help(void)
 {

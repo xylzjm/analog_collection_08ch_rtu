@@ -1,19 +1,17 @@
 /**
  * @file channel_filter.c
  * @brief 通道码值软件滤波实现（docs/ao/channel_ao.md 滤波小节）。
- *
- * 纯整数/浮点算术，不依赖 libm；默认窗口 3 时状态 24 B/实例，每 AO 独占。
  */
 
 #include "channel_filter.h"
 
 #if ( CHANNEL_FILTER_ENABLE != 0 )
 
-/**
- * @brief 计算 CHANNEL_FILTER_WINDOW 个整数的中位数（局部插入排序）。
- *
- * 窗口长度为正奇数，由头文件编译期 #error 保证；排序后直接返回中间元素。
- */
+/*----------------------------------------------------------------------------*/
+/* 内部辅助函数                                                               */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 计算正奇数长度窗口的中位数（局部插入排序）。 */
 static int32_t median(const int32_t* values)
 {
     int32_t sorted[CHANNEL_FILTER_WINDOW];
@@ -40,14 +38,17 @@ static int32_t median(const int32_t* values)
 /**
  * @brief 向最近整数取整（半值远离零）。
  *
- * float→int32 转换依赖 24 位码值契约：推入值与滤波状态恒在 24 位有符号域
- * 内（中值与 EMA 凸组合不外溢），转换结果必然可表达；状态越出 int32 时
- * 该转换为未定义行为（契约下不可达）。
+ * float→int32 转换依赖 24 位有符号域契约；中值与 EMA 凸组合不外溢。
+ * 状态超出 int32 时转换为未定义行为，该路径在契约下不可达。
  */
 static int32_t round_to_int(float x)
 {
     return (int32_t)((x >= 0.0f) ? (x + 0.5f) : (x - 0.5f));
 }
+
+/*----------------------------------------------------------------------------*/
+/* 公开接口                                                                   */
+/*----------------------------------------------------------------------------*/
 
 void channel_filter_init(channel_filter_t* f,
                          uint32_t rate_millihz)
@@ -76,7 +77,7 @@ int32_t channel_filter_push(channel_filter_t* f,
     const uint16_t window_len = (uint16_t)CHANNEL_FILTER_WINDOW;
 
     if ( f->count == 0U ) {
-        /* 首值预填整个窗口与 EMA 状态：立即有效，无暖机跳变。 */
+        /* 首值预填窗口与 EMA，返回原码值，立即有效、无暖机跳变。 */
         for ( i = 0U; i < window_len; ++i ) {
             f->window[i] = code;
         }
@@ -97,6 +98,10 @@ int32_t channel_filter_push(channel_filter_t* f,
 }
 
 #else /* CHANNEL_FILTER_ENABLE == 0 */
+
+/*----------------------------------------------------------------------------*/
+/* 滤波关闭（直通）                                                           */
+/*----------------------------------------------------------------------------*/
 
 void channel_filter_init(channel_filter_t* f,
                          uint32_t rate_millihz)

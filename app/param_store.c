@@ -1,6 +1,6 @@
 /**
  * @file param_store.c
- * @brief FlashDB 参数持久化实现。
+ * @brief FlashDB 参数持久化实现（KV 布局与写事务见 docs/ao/modbus_ao.md）。
  */
 
 #include "param_store.h"
@@ -12,6 +12,24 @@
 #include "elog.h"
 #include "flashdb.h"
 #include "reg_map.h"
+
+/*----------------------------------------------------------------------------*/
+/* 内部类型、默认值与状态                                                     */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 参数值类别，供内部加载与提交分派使用。 */
+typedef enum {
+    VALUE_CFG = 0,
+    VALUE_CAL,
+    VALUE_ADDR
+} value_kind_t;
+
+/** @brief 加载单个参数键时使用的对齐缓冲区。 */
+typedef union {
+    ch_config_t cfg;
+    ch_cal_t cal;
+    uint16_t addr;
+} load_buffer_t;
 
 /** @brief 出厂默认通道配置：TC K 型，10 Hz。 */
 static const ch_config_t default_ch_cfg = {
@@ -42,33 +60,15 @@ static struct fdb_kvdb param_db;
 /** @brief 参数数据库已成功打开；加载与固化的前置条件。 */
 static bool param_db_ok;
 
-/** @brief 参数值类别，供内部加载与提交分派使用。 */
-typedef enum {
-    VALUE_CFG = 0,
-    VALUE_CAL,
-    VALUE_ADDR
-} value_kind_t;
-
-/** @brief 加载单个参数键时使用的对齐缓冲区。 */
-typedef union {
-    ch_config_t cfg;
-    ch_cal_t cal;
-    uint16_t addr;
-} load_buffer_t;
+/*----------------------------------------------------------------------------*/
+/* 默认参数表                                                                 */
+/*----------------------------------------------------------------------------*/
 
 /**
- * @brief 默认参数表：键与默认内容的单一来源。
+ * @brief 默认参数表，按 cfg/ch0..7、dev/addr、cal/ch0..7 排列。
  *
- * 行类型为 fdb_default_kv_node，可被 fdb_kvdb_init() 直接使用。键集合
- * 始终是 8 位置的板级布局，即使实际装配通道更少，因此 SKU 变体保持相同
- * 的 KV 布局。行序为 cfg/ch0..7、dev/addr、cal/ch0..7；cal 预写 32 B ch_cal_t identity 默认，
- * 无头字段；加载失败由 param_store_load_cal() 返回 false，调用方回退 identity
- * 并清除 cal_ok_mask 对应位。
- *
- * 厂商类型迫使节点字段非 const；内容本身仍为 const（.rodata）。初始化器
- * 中的强制转换是与厂商边界上的唯一妥协。数组从不会被写入：
- * fdb_kvdb_init() 在数据库生命周期内保留 kvs 指针，这也是数组为 static
- * 的原因。
+ * 少装配 SKU 也不删行，cal 预写 32 B identity；损坏键语义见 docs/ao/modbus_ao.md。
+ * 厂商节点字段非 const、内容只读，强制转换仅用于厂商接口；表为 static，因为 fdb_kvdb_init() 保留 kvs 指针。
  */
 static struct fdb_default_kv_node param_defaults[] = {
 #define X(pos) {(char*)"cfg/ch" #pos, (void*)&default_ch_cfg, sizeof(default_ch_cfg)},
@@ -80,10 +80,13 @@ static struct fdb_default_kv_node param_defaults[] = {
 #undef X
 };
 
-/* 警戒：删除 dev/addr 行会让 key_addr() 越界。派生值对派生值：表结构行数
- * 无需手工维护。 */
+/* dev/addr 必须位于 BOARD_POSITION_COUNT，否则 key_addr() 会取错键；行数与布局由断言约束。 */
 Q_ASSERT_STATIC((sizeof(param_defaults) / sizeof(param_defaults[0]))
                 == ((BOARD_POSITION_COUNT * 2U) + 1U));
+
+/*----------------------------------------------------------------------------*/
+/* 内部辅助函数                                                               */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 单条通道配置行的 KV 键。 */
 static const char* key_cfg(uint8_t ch)
@@ -104,12 +107,10 @@ static const char* key_cal(uint8_t ch)
 }
 
 /**
- * @brief 从参数数据库读取一个键的内容。
+ * @brief 读取一个键的内容，不用默认值替代缺失或不可读的键。
  *
- * 负责 fdb_blob 生命周期与 saved.len 契约：FlashDB 即使发生截断也会报告
- * 完整存储长度，0 表示键缺失或该键不可查找（含 CRC 校验失败）。
- * blob.saved.len 预先清零，因为 fdb_blob_make() 不触碰 saved 块。
- * 此处从不用默认值替代；param_store_load_cal() 对 false 统一按校准加载失败处理。
+ * saved.len 表示完整存储长度，即使读取被 cap 截断；0 表示缺失或不可查找（含 CRC 失败）。
+ * 读取前清零 saved.len，因为 fdb_blob_make() 不初始化 saved；坏键语义见 docs/ao/modbus_ao.md。
  *
  * @param key 以 NUL 结尾的键。
  * @param buf 目标缓冲区。
@@ -130,8 +131,7 @@ static bool param_read(const char* key, void* buf, size_t cap, size_t* stored_le
 /**
  * @brief 同步固化一个内容到参数数据库。
  *
- * 先写入，然后无条件回读；结果由回读比较决定，绝不由库返回码决定（后者
- * 只用于日志）。这里是“固化 = 写入后回读”的唯一实现处。
+ * 先写入并无条件回读，只有长度与字节一致才成功；库返回码仅用于日志。
  *
  * @param key 以 NUL 结尾的键。
  * @param body 要存储的内容。
@@ -147,7 +147,7 @@ static bool param_commit(const char* key, const void* body, size_t len)
     size_t stored_len;
 
     st = fdb_kv_set_blob(&param_db, key, fdb_blob_make(&blob, body, len));
-    /* 供下面的日志行使用；只有回读结果决定固化成败。 */
+    /* st 只用于日志，不决定提交结果。 */
     (void)st;
 
     if ( !param_read(key, verify, sizeof(verify), &stored_len)
@@ -219,27 +219,6 @@ static param_store_commit_t save_value(const char* key,
     return PARAM_STORE_COMMIT_OK;
 }
 
-bool param_store_open(void)
-{
-    struct fdb_default_kv factory;
-    fdb_err_t st;
-
-    /* FlashDB 在 _fdb_init_ex 内自行初始化 FAL，故无需显式 fal_init()；
-     * factory 包装是栈上临时变量：厂商按值复制，只保留 kvs 指针。 */
-    factory.kvs = param_defaults;
-    factory.num = sizeof(param_defaults) / sizeof(param_defaults[0]);
-    st          = fdb_kvdb_init(&param_db, PARAM_DB_NAME, BOARD_PARAM_PARTITION,
-                                &factory, NULL);
-    if ( st != FDB_NO_ERR ) {
-        elog_error("modbus_ao", "fdb kvdb init failed (fdb %d)", (int)st);
-        param_db_ok = false;
-        return false;
-    }
-
-    param_db_ok = true;
-    return true;
-}
-
 /**
  * @brief 读取、校验并复制一个参数值，失败不写输出。
  *
@@ -284,6 +263,31 @@ static bool load_value(const char* key, void* out, value_kind_t kind)
     }
 
     memcpy(out, &value, len);
+    return true;
+}
+
+/*----------------------------------------------------------------------------*/
+/* 公开接口                                                                   */
+/*----------------------------------------------------------------------------*/
+
+bool param_store_open(void)
+{
+    struct fdb_default_kv factory;
+    fdb_err_t st;
+
+    /* FlashDB 在 _fdb_init_ex 内自行初始化 FAL，故无需显式 fal_init()；
+     * factory 包装是栈上临时变量：厂商按值复制，只保留 kvs 指针。 */
+    factory.kvs = param_defaults;
+    factory.num = sizeof(param_defaults) / sizeof(param_defaults[0]);
+    st          = fdb_kvdb_init(&param_db, PARAM_DB_NAME, BOARD_PARAM_PARTITION,
+                                &factory, NULL);
+    if ( st != FDB_NO_ERR ) {
+        elog_error("modbus_ao", "fdb kvdb init failed (fdb %d)", (int)st);
+        param_db_ok = false;
+        return false;
+    }
+
+    param_db_ok = true;
     return true;
 }
 

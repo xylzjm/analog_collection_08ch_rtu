@@ -10,6 +10,10 @@
 
 Q_DEFINE_THIS_MODULE("cold_junction_ao")
 
+/*----------------------------------------------------------------------------*/
+/* 内部操作                                                                   */
+/*----------------------------------------------------------------------------*/
+
 static QState cold_junction_ao_initial(cold_junction_ao_t* const me, void const* const par);
 static QState cold_junction_ao_starting(cold_junction_ao_t* const me, QEvt const* const e);
 static QState cold_junction_ao_sampling(cold_junction_ao_t* const me, QEvt const* const e);
@@ -17,8 +21,8 @@ static QState cold_junction_ao_sampling(cold_junction_ao_t* const me, QEvt const
 /**
  * @brief 读取一次 TMP75 并发布 CJC_SIG 心跳。
  *
- * 有效性遵循 docs/ao/cold_junction_ao.md 第 2 节：有效要求已存在成功读数
- * 且连续失败次数少于 COLD_JUNCTION_AO_ERR_LIMIT。
+ * 有效性要求已有范围内成功读数，且连续失败少于阈值；无效时也发布心跳。
+ * 详见 docs/ao/cold_junction_ao.md 第 2 节。
  */
 static void sample(cold_junction_ao_t* me)
 {
@@ -44,7 +48,7 @@ static void sample(cold_junction_ao_t* me)
                       (int)st);
         }
         if ( me->err_cnt < 0xFFU ) {
-            /* 饱和计数：超过上限后具体数值不再有意义。 */
+            /* 饱和计数：到 uint8_t 上限后不再递增，避免回绕。 */
             ++me->err_cnt;
             if ( me->err_cnt == COLD_JUNCTION_AO_ERR_LIMIT ) {
                 elog_error("cold_junction_ao",
@@ -64,6 +68,10 @@ static void sample(cold_junction_ao_t* me)
     QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }
 
+/*----------------------------------------------------------------------------*/
+/* 活动对象接口                                                               */
+/*----------------------------------------------------------------------------*/
+
 void cold_junction_ao_ctor(cold_junction_ao_t* me,
                            tmp75_t* dev)
 {
@@ -76,6 +84,10 @@ void cold_junction_ao_ctor(cold_junction_ao_t* me,
     me->have_reading = 0U;
 }
 
+/*----------------------------------------------------------------------------*/
+/* 状态机                                                                     */
+/*----------------------------------------------------------------------------*/
+
 /**
  * @brief 顶层初始转换：启动进入 Starting 瞬态。
  */
@@ -86,10 +98,7 @@ static QState cold_junction_ao_initial(cold_junction_ao_t* const me, void const*
 }
 
 /**
- * @brief Starting：先做一次首读，然后进入稳态。
- *
- * entry 动作一完成就执行进入 Sampling 的嵌套初始转换（QHsm 嵌套初始
- * 转移）。
+ * @brief Starting：首读并安排心跳；entry 完成后经 Q_INIT_SIG 进入 Sampling。
  */
 static QState cold_junction_ao_starting(cold_junction_ao_t* const me, QEvt const* const e)
 {
@@ -129,7 +138,7 @@ static QState cold_junction_ao_sampling(cold_junction_ao_t* const me, QEvt const
             break;
         }
         default: {
-            /* Starting 是 Sampling 的超状态（嵌套初始）。 */
+            /* Starting 是 Sampling 的超状态；首读不在每个周期重复。 */
             status = Q_SUPER(&cold_junction_ao_starting);
             break;
         }

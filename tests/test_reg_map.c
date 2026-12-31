@@ -12,9 +12,14 @@
 #include "float_util.h"
 #include "reg_map.h"
 
+/*----------------------------------------------------------------------------*/
+/* 测试断言与辅助                                                             */
+/*----------------------------------------------------------------------------*/
+
 static int checks;
 static int failures;
 
+/** @brief 累计断言结果，失败时打印表达式与源码位置。 */
 #define CHECK(cond)                                                \
     do {                                                           \
         checks++;                                                  \
@@ -71,6 +76,7 @@ static ch_cal_t make_cal(float k0,
     return cal;
 }
 
+/** @brief 按位重建 float，保留 NaN/Inf 位型。 */
 static float bits_to_float(uint32_t bits)
 {
     float value;
@@ -79,6 +85,7 @@ static float bits_to_float(uint32_t bits)
     return value;
 }
 
+/** @brief 提取 float 位型，不做数值转换。 */
 static uint32_t float_to_bits(float value)
 {
     uint32_t bits;
@@ -218,8 +225,8 @@ static modbus_slave_exception_t model_write_locate(uint16_t start,
 
 static void test_roundtrip(void)
 {
-    /* 已归一化的输入：decode(encode(x)) 必须逐字节复现 x
-     *（语义归一化在 channel_rules.c 中运行）。 */
+    /* 输入已归一化：decode(encode(x)) 必须逐字节复现 x，
+     * 语义归一化由 channel_rules 完成。 */
     static const ch_config_t cases[] = {
         {(uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_K, 2U, 0.0f, 0.0f, 0.0f, 1.0f},
         {(uint8_t)CH_TYPE_TC, (uint8_t)CH_TC_TYPE_B, 12U, 0.0f, 0.0f, 0.125f, 0.99f},
@@ -250,14 +257,14 @@ static void test_roundtrip(void)
         reg_map_ch_merge(&zero_cfg, 0U, buf, REG_MAP_CH_CFG_LEN, &decoded);
         CHECK(memcmp(&cases[i], &decoded, sizeof(decoded)) == 0);
 
-        /* 解码后的配置重新编码得到完全相同的总线字节。 */
+        /* 往返后再次编码仍须保持总线字节不变。 */
         cfgs[0] = decoded;
         CHECK(reg_map_holding_read(&view, 0U, REG_MAP_CH_CFG_LEN, again)
               == MODBUS_SLAVE_EX_NONE);
         CHECK(memcmp(buf, again, sizeof(buf)) == 0);
     }
 
-    /* 多通道场景下验证各通道独立寻址与编码。 */
+    /* 验证通道 1 的独立寻址与配置解码。 */
     if ( BOARD_CHANNEL_COUNT >= 2U ) {
         uint8_t all_buf[20U];
 
@@ -358,7 +365,7 @@ static void test_codec_words(void)
         }
     }
 
-    /* NaN / Inf 逐位通过编解码（校验会拒绝它们）。 */
+    /* 布局层须透传 NaN/Inf，语义校验另行拒绝；NaN 用自比较识别，Inf 按位核对。 */
     cfg[0] = make_cfg((uint8_t)CH_TYPE_4_20MA, CH_TC_TYPE_NONE, 2U,
                       0.0f, 0.0f, 0.0f, 1.0f);
     {
@@ -384,7 +391,7 @@ static void test_codec_words(void)
         reg_map_ch_merge(&cfg[0], 8U, inf_neg, 2U, &decoded);
         CHECK(float_to_bits(decoded.gain) == 0xFF800000U);
 
-        /* 再次经 holding_read 读出，确认 NaN/Inf 位型原样透传。 */
+        /* 确认负 Inf 经 holding_read 原样透传。 */
         cfg[0] = decoded;
         CHECK(reg_map_holding_read(&view, 0U, REG_MAP_CH_CFG_LEN, buf) == MODBUS_SLAVE_EX_NONE);
         CHECK(modbus_slave_get_u16(&buf[16]) == 0xFF80U);
@@ -429,7 +436,6 @@ static void test_ch_merge(void)
     want.tc_type = CH_TC_TYPE_NONE;
     CHECK(memcmp(&got, &want, sizeof(got)) == 0);
 
-    /* 浮点字段合并。 */
     bits = float_to_bits(-1.5f);
     modbus_slave_put_u16(&float_bytes[0], (uint16_t)(bits >> 16));
     modbus_slave_put_u16(&float_bytes[2], (uint16_t)(bits & 0xFFFFU));
@@ -474,7 +480,8 @@ static void test_ch_merge(void)
     CHECK(got.linear_min == 4.0f);
     CHECK(got.linear_max == 20.0f);
 
-    /* 跨字段、任意起点子区间合并（offset=1..4：rate_code + linear_min 高字 + 低字 + linear_max 高字）。 */
+    /* 跨字段、任意起点合并（offset=1..4）：rate_code、linear_min 全字，
+     * 以及 linear_max 高字；未写入的低字必须保留。 */
     modbus_slave_put_u16(&cross_bytes[0], 11U); /* rate_code */
     modbus_slave_put_u16(&cross_bytes[2], (uint16_t)(float_to_bits(1.25f) >> 16));
     modbus_slave_put_u16(&cross_bytes[4], (uint16_t)(float_to_bits(1.25f) & 0xFFFFU));
@@ -501,7 +508,7 @@ static void test_ch_merge(void)
     want.gain = bits_to_float((float_to_bits(base.gain) & 0xFFFF0000U) | 0x00004000U);
     CHECK(memcmp(&got, &want, sizeof(got)) == 0);
 
-    /* 整块覆盖（offset=0, count=10）后单独改写 linear_max 高字（offset=4, count=1）。 */
+    /* 先合并 offset=0..3，再在别名目标上改写 linear_max 高字。 */
     reg_map_ch_merge(&base, 0U, cross_bytes, 4U, &got);
     CHECK(got.type == 0xFFU);
     CHECK(got.tc_type == CH_TC_TYPE_NONE);
@@ -652,7 +659,7 @@ static void test_geometry_and_write_locate_identity(void)
     view.dev_addr     = REG_MAP_DEFAULT_DEV_ADDR;
     view.cal_unlocked = 1U;
 
-    /* 几何常量。 */
+    /* 固定地址布局是 Modbus 协议契约。 */
     CHECK(REG_MAP_CH_CFG_LEN == 10U);
     CHECK(REG_MAP_DEV_BASE == 80U);
     CHECK(REG_MAP_UNLOCK_BASE == 81U);
@@ -1060,7 +1067,7 @@ static void test_holding_read_range_and_values(void)
     view.dev_addr     = 0x0017U;
     view.cal_unlocked = 0U;
 
-    /* 范围校验（保留旧 test_holding_read_check 全部断言）。 */
+    /* 校验保持寄存器读取的合法跨区与少通道边界。 */
 #if BOARD_CHANNEL_COUNT == BOARD_POSITION_COUNT
     CHECK(reg_map_holding_read(&view, 0U, 82U, buf) == MODBUS_SLAVE_EX_NONE);
     CHECK(reg_map_holding_read(&view, REG_MAP_CAL_BASE, 128U, buf) == MODBUS_SLAVE_EX_NONE);
@@ -1161,7 +1168,7 @@ static void test_holding_read_range_and_values(void)
 }
 
 /*----------------------------------------------------------------------------*/
-/* 输入寄存器范围、0..42 布局、跨 26/27 读取与 NaN                             */
+/* 输入寄存器范围、0..42 布局、跨 26/27 读取与 NaN                            */
 /*----------------------------------------------------------------------------*/
 
 static uint16_t expect_input_word(const float* value,
@@ -1225,7 +1232,7 @@ static void test_input_read_range_and_layout(void)
     view.cjc_temp   = -12.5f;
     view.fault_word = 0x000FU;
 
-    /* 范围校验（保留旧 test_input_read_check 全部断言）。 */
+    /* 校验输入寄存器 0..42 的跨区连续读与未装配区边界。 */
 #if BOARD_CHANNEL_COUNT == BOARD_POSITION_COUNT
     CHECK(reg_map_input_read(&view, 0U, 43U, buf) == MODBUS_SLAVE_EX_NONE);
     CHECK(reg_map_input_read(&view, 26U, 2U, buf) == MODBUS_SLAVE_EX_NONE);
@@ -1269,7 +1276,7 @@ static void test_input_read_range_and_layout(void)
     }
 #endif
 
-    /* 每通道前端块逐字布局核对（含旧 test_frontend_layout 与 NaN）。 */
+    /* 逐字核对各通道前端块，并验证 NaN 位型透传。 */
     for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
         uint16_t base = REG_MAP_CH_FRONTEND_BASE(ch);
         uint32_t bits = float_to_bits(frontend[ch]);
@@ -1400,7 +1407,7 @@ static void test_invalid_measure_nan(void)
     view.cjc_temp   = nan_value;
     view.fault_word = 0U;
 
-    /* 每个非零状态都经 reg_map_input_read 原样透传为高字 0x7FC0、低字 0x0000。 */
+    /* 故障状态与 NaN 并存：工程值/M 编码为 0x7FC0、0x0000，状态码保持原值。 */
     for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
         uint16_t base = (uint16_t)(i * REG_MAP_CH_IN_STRIDE);
 
@@ -1422,10 +1429,14 @@ static void test_fault_word(void)
     CHECK(reg_map_fault_word(0U, 0x000EU) == 0x000FU);
     CHECK(reg_map_fault_word(1U, 0x000EU) == 0x000EU);
 
-    /* b3 以上的位是保留位，永远不会出现。 */
+    /* b4..b15 必须被屏蔽；锁存输入中的高位也不得泄漏。 */
     CHECK(reg_map_fault_word(1U, 0xFFFFU) == 0x000EU);
     CHECK(reg_map_fault_word(0U, 0xFFFFU) == 0x000FU);
 }
+
+/*----------------------------------------------------------------------------*/
+/* 测试入口                                                                   */
+/*----------------------------------------------------------------------------*/
 
 int main(void)
 {

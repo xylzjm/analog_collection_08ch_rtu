@@ -1,7 +1,7 @@
-#include "board.h"
-
 #include <stddef.h>
 
+#include "SEGGER_RTT.h"
+#include "elog.h"
 #include "qpc.h"
 
 #include "at32f421_wk_config.h"
@@ -11,15 +11,14 @@
 #include "wk_tmr.h"
 #include "wk_usart.h"
 
-#include "SEGGER_RTT.h"
-#include "elog.h"
-
 #include "analog_input_board.h"
 #include "board_pinmap.h"
 #include "dip_switch_board.h"
 #include "i2c_soft_board.h"
 #include "sig24131_board.h"
 #include "tmp75_board.h"
+
+#include "board.h"
 
 /*----------------------------------------------------------------------------*/
 /* 错误处理                                                                   */
@@ -37,7 +36,7 @@ Q_NORETURN Q_onError(char const* const module,
     size_t i;
     static char const prefix[] = "Q_onError: ";
 
-    /* 不借助 stdio 构造该行，因而在中断上下文中同样可用。 */
+    /* 不使用 stdio，ISR 可直接写 RTT；循环预留后缀空间。 */
     for ( i = 0U; prefix[i] != '\0' && len < sizeof(line) - 16U; ++i ) {
         line[len++] = prefix[i];
     }
@@ -89,7 +88,7 @@ void HardFault_Handler(void)
 /* 由 QP 与板级模块共享；只有 board.h 的宏可以访问它。 */
 uint32_t volatile board_crit_nest;
 
-/* 对 qv_port.c 中弱定义、不可嵌套版本的强覆盖。 */
+/* 强覆盖 qv_port.c 的弱定义；QP 与板级共用嵌套计数。 */
 void QF_crit_entry_(void)
 {
     board_critical_enter();
@@ -115,7 +114,7 @@ void SysTick_Handler(void)
 {
     ++systick_ctr;
 
-    /* 供 QP 时间事件使用的 1 ms 时钟节拍（rate 0）。 */
+    /* QP 时间事件与板级毫秒计数共用此节拍（rate 0）。 */
     QTIMEEVT_TICK_X(0U, NULL);
 
     /* Cortex-M4 勘误 838869 的规避措施：ISR 退出前执行 DSB。 */
@@ -139,8 +138,7 @@ void QF_onCleanup(void)
 
 void QV_onIdle(void)
 {
-    /* 进入时中断已关闭；QV 内核在本回调返回后会立即再次关闭中断，
-     * 因此这里必须让中断保持开启。 */
+    /* 进入时中断关闭；QV 随后会再次关闭中断，返回前须重新开启。 */
     QF_INT_ENABLE();
 }
 
@@ -148,7 +146,7 @@ void QV_onIdle(void)
 /* 板级初始化                                                                 */
 /*----------------------------------------------------------------------------*/
 
-/** @brief board_init 末尾等待 TMP75 上电稳定的时间（ms）。 */
+/** @brief TMP75 首次转换与拨码 RC 的稳定等待时间（ms）。 */
 #define TMP75_SETTLE_WAIT_MS 300U
 
 void board_init(void)
@@ -166,14 +164,14 @@ void board_init(void)
     /* wk_delay_us/ms 与 SIG24131 复位等待都依赖该时基。 */
     wk_timebase_init();
 
-    /* 先配置 GPIO：DE 为低且片选已释放；地址拨码配置为输入。 */
+    /* 先置 DE 为低并释放片选，再初始化输出；拨码仅配置输入。 */
     wk_gpio_config();
     board_pinmap_init();
     wk_usart1_init();
     wk_spi1_init();
     wk_tmr14_init();
 
-    /* 先复位所有器件，然后共用一次 43 ms 稳定等待。 */
+    /* 统一复位所有已装配器件，并共享一次 43 ms 稳定等待。 */
     sig_status = sig24131_board_ctor_all();
     if ( sig_status != SIG24131_OK ) {
         elog_error("board", "sig24131_board_ctor_all failed (%d)",
@@ -185,7 +183,7 @@ void board_init(void)
                    (int)sig_status);
     }
 
-    /* SIG24131 复位已等待 43 ms，这同时让 TMP75 稳定。 */
+    /* 总线构造成功不等于 TMP75 首次转换已稳定；仍须末尾显式等待。 */
     i2c_status = i2c_soft_board_init();
     if ( i2c_status != I2C_SOFT_OK ) {
         elog_error("board", "i2c_soft_board_init failed (%d)",
@@ -224,6 +222,7 @@ void board_init(void)
                    (int)analog_status);
     }
 
-    /* TMP75 上电稳定；该等待也覆盖随后 main() 首次采样拨码所需的 RC 稳定时间。 */
+    /* 该等待覆盖 TMP75 首次转换与拨码 RC，不依赖前面的 SIG24131 复位。
+     * 返回后，main() 才能首读温度与上电采样拨码。 */
     wk_delay_ms(TMP75_SETTLE_WAIT_MS);
 }

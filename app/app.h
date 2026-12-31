@@ -5,10 +5,7 @@
  * @file app.h
  * @brief 应用层词汇：通道模型、信号与事件载荷。
  *
- * 供所有活动对象与纯寄存器映射共用。信号集合与载荷布局遵循
- * docs/qp-application-design.md 第 4 节（事件契约）。静态事件不带参数：
- * 无参事件为文件作用域 `QEvt const`（QEVT_INITIALIZER），时间事件为其
- * AO 的 QTimeEvt 成员（QP/C 示例风格）。
+ * 供活动对象与纯映射共用；事件契约及事件存储见 docs/qp-application-design.md §4。
  */
 
 #include <stdint.h>
@@ -49,10 +46,9 @@ typedef enum {
 #define CH_TC_TYPE_NONE 0xFFU
 
 /**
- * @brief 各速率码对应的采样速率：每个速率码一行。
+ * @brief 速率码与板级 mHz 档位的 X 宏表。
  *
- * X(code, millihertz)：名称列构成 rate_code_t，数值列构成驱动速率表
- * （其中引用板级档位常量，只在可见处展开）。
+ * X(code, millihertz)：名称列构成 rate_code_t，数值列构成驱动速率表。
  */
 #define APP_RATE_LIST(X)                                \
     X(CH_RATE_2_5_HZ, ANALOG_INPUT_BOARD_RATE_2_5_HZ)   \
@@ -69,7 +65,7 @@ typedef enum {
     X(CH_RATE_80_HZ, ANALOG_INPUT_BOARD_RATE_80_HZ)     \
     X(CH_RATE_100_HZ, ANALOG_INPUT_BOARD_RATE_100_HZ)
 
-/** @brief 采样速率码；采样速率的寄存器编码。 */
+/** @brief Modbus 的采样速率编码。 */
 typedef enum {
 #define X(code, millihertz) code,
     APP_RATE_LIST(X)
@@ -82,23 +78,17 @@ typedef enum {
 /** @brief 采样速率表中的条目数。 */
 #define CH_CONFIG_RATE_CODE_COUNT (CH_CONFIG_RATE_CODE_MAX + 1U)
 
-/* 漂移守卫：该上界必须与 APP_RATE_LIST 的行数一致。 */
+/** @brief 编译期速率表计数项；防止枚举范围与行数漂移。 */
 #define APP_RATE_COUNT_ONE(code, millihertz) +1U
 Q_ASSERT_STATIC((0U APP_RATE_LIST(APP_RATE_COUNT_ONE)) == CH_CONFIG_RATE_CODE_COUNT);
 #undef APP_RATE_COUNT_ONE
 
 /**
- * @brief 单个通道的配置，无填充，无版本字段。
+ * @brief 通道配置；也是 cfg/chN 的 KV 值与寄存器块编码源。
  *
- * 该结构体本身就是 KV 值格式（键 "cfg/chN"），也是寄存器块编码的来源，
- * 因此布局必须保持稳定。无填充通过成员按自然对齐递增排列及编译器自然对齐达成，
- * 未使用 packed/pragma pack。校验与归一化是同一次操作：语义相同的配置必须
- * 逐字节相等（param_store 的保存变化检查依赖 memcmp）。该契约由
- * channel_rules.c 中的 channel_cfg_validate() 强制：type 必须为
- * 0..CH_TYPE_MAX-1（CH_TYPE_MAX 本身无效）；热电偶的 tc_type 必须为
- * CH_TC_TYPE_B..T，其余情况归一化为 CH_TC_TYPE_NONE；rate_code 必须为
- * 0..CH_CONFIG_RATE_CODE_MAX；四个浮点数必须均为有限值；非线性输入类型的
- * linear_min/linear_max 归一化为 0.0。
+ * 布局与字段顺序固定，无填充/版本字段，未使用 packed。channel_cfg_validate()
+ * 必须将语义相同的配置归一化为逐字节相等（保存变化检查依赖 memcmp）；
+ * 完整校验规则见 docs/component/channel_rules.md。
  */
 typedef struct {
     uint8_t type;       /**< 输入类型，ch_type_t。 */
@@ -114,12 +104,11 @@ typedef struct {
 #define CH_CAL_SLOT_COUNT CH_TYPE_MAX
 
 /**
- * @brief 一个通道的工厂两点校准系数，固定 32 B，无填充与版本字段。
+ * @brief 每通道工厂校准的四槽 k/b 系数，固定 32 B。
  *
- * 无填充通过连续 float 数组及编译器自然对齐达成，未使用 packed/pragma pack。
- * k[CH_CAL_SLOT_COUNT] 与 b[CH_CAL_SLOT_COUNT] 分别占 16 B，槽序与
- * ch_type_t 的 0..CH_TYPE_MAX-1 一致；TC 八个分型共用槽 0。
- * 对未校准前端物理量 M 执行 M' = M*k + b，再进行传感器/量程换算与用户 gain/offset。
+ * 直接用作 cal/chN 的 KV 值与寄存器系数块，无填充/版本字段、未使用 packed；
+ * 槽序随 ch_type_t，TC 各分型共用槽 0。对前端量 M 先计算 M*k+b，随后执行
+ * 传感器/量程换算与用户校正；详见 docs/qp-application-design.md §5。
  */
 typedef struct {
     float k[CH_CAL_SLOT_COUNT]; /**< 工厂校正增益，恒等值为 1.0。 */
@@ -136,7 +125,7 @@ typedef enum {
     CH_STATUS_RTD_RETURN_BREAK = 5, /**< PT100 回流线开路。 */
     CH_STATUS_NO_CJC           = 6, /**< 冷端无效（TC）。 */
     CH_STATUS_HW_ERROR         = 7, /**< 硬件或 IO 错误。 */
-    CH_STATUS_OUT_OF_RANGE     = 8  /**< 转换超量程。 */
+    CH_STATUS_OUT_OF_RANGE     = 8, /**< 转换超量程。 */
 } ch_status_t;
 
 /*----------------------------------------------------------------------------*/
@@ -192,8 +181,7 @@ typedef struct {
     uint8_t valid; /**< 非零表示 temp_c 可用。 */
 } cjc_evt_t;
 
-/* 池 A 存放 MEASURE_SIG、CFG_APPLIED_SIG 与 CJC_SIG；measure_evt_t 必须是
- * 最大的块。池块尺寸随事件类型自动取齐，数量不随校准字段改变。 */
+/* 池 A 的公共块必须容纳 MEASURE/CFG_APPLIED/CJC 三种事件。 */
 Q_ASSERT_STATIC(sizeof(cfg_applied_evt_t) <= sizeof(measure_evt_t));
 Q_ASSERT_STATIC(sizeof(cjc_evt_t) <= sizeof(measure_evt_t));
 
@@ -210,9 +198,7 @@ Q_ASSERT_STATIC(sizeof(cjc_evt_t) <= sizeof(measure_evt_t));
 /**
  * @brief AoModbus 的优先级；必须始终是所有活动对象中最高的。
  *
- * docs/qp-application-design.md 第 7 节的 QV 容量论证依赖
- * APP_PRIO_MODBUS 最高：AoModbus 必须在其他任何 AO 产生下一个事件之前
- * 派发已发布的事件。
+ * QV 的队列容量论证依赖其立即抽干已发布事件，见 docs/qp-application-design.md §7。
  */
 #define APP_PRIO_MODBUS 11U
 
@@ -223,14 +209,14 @@ Q_ASSERT_STATIC(sizeof(cjc_evt_t) <= sizeof(measure_evt_t));
 /**
  * @brief 池 A 的块数量（MEASURE/CFG_APPLIED/CJC 事件）。
  *
- * 依据 docs/qp-application-design.md 第 7 节的容量表确定。
+ * 容量依据见 docs/qp-application-design.md 第 7 节。
  */
 #define APP_POOL_A_BLOCK_NUM 16U
 
 /**
  * @brief 池 B 的块数量（CONFIG_SET 事件）。
  *
- * 依据 docs/qp-application-design.md 第 7 节的容量表确定。
+ * 容量依据见 docs/qp-application-design.md 第 7 节。
  */
 #define APP_POOL_B_BLOCK_NUM 16U
 

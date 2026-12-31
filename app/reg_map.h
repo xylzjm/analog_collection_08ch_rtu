@@ -220,13 +220,13 @@ void reg_map_cal_merge(const ch_cal_t* current, uint16_t offset,
 /** @brief 故障字 b1：参数写入失败（锁存）。 */
 #define REG_MAP_FAULT_PARAM_WRITE 0x0002U
 
-/** @brief 故障字 b2：参数加载失败（锁存）。 */
+/** @brief 故障字 b2：存储可用时的参数加载失败，由加载结果与 SKU 掩码推导。 */
 #define REG_MAP_FAULT_PARAM_LOAD 0x0004U
 
-/** @brief 故障字 b3：FlashDB 初始化失败（锁存）。 */
+/** @brief 故障字 b3：FlashDB 初始化失败，由数据库可用状态推导。 */
 #define REG_MAP_FAULT_FDB_INIT 0x0008U
 
-/** @brief 调用者可传入的锁存故障位掩码。 */
+/** @brief 故障字合成接口接受的参数故障位掩码（b1..b3）。 */
 #define REG_MAP_FAULT_LATCHED_MASK \
     (REG_MAP_FAULT_PARAM_WRITE | REG_MAP_FAULT_PARAM_LOAD | REG_MAP_FAULT_FDB_INIT)
 
@@ -234,9 +234,9 @@ void reg_map_cal_merge(const ch_cal_t* current, uint16_t offset,
  * @brief 合成设备故障字寄存器的值。
  *
  * @param cjc_valid 冷端读数有效时非零。
- * @param latched 锁存位，可为 REG_MAP_FAULT_PARAM_WRITE、
- *        REG_MAP_FAULT_PARAM_LOAD 与 REG_MAP_FAULT_FDB_INIT 的任意组合。
- * @return 寄存器值；b0 实时反映冷端有效性，b1..b3 携带锁存状态。
+ * @param latched 输入 b1..b3 的故障位；b1 锁存，b2 在数据库可用时按 SKU 掩码由
+ *        加载结果推导，b3 由数据库可用状态推导。
+ * @return 寄存器值；b0 实时反映冷端有效性，b1..b3 携带参数故障状态。
  *         b4..b15 恒为 0。
  */
 uint16_t reg_map_fault_word(uint8_t cjc_valid,

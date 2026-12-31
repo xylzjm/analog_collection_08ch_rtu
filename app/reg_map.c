@@ -1,6 +1,8 @@
 /**
  * @file reg_map.c
  * @brief Modbus 数据空间映射：寻址、校验与寄存器编解码。
+ *
+ * 地址几何固定，SKU 只过滤未装配通道；完整布局见 docs/component/reg_map.md。
  */
 
 #include "reg_map.h"
@@ -8,13 +10,10 @@
 #include <stdbool.h>
 #include <string.h>
 
-/*
- * 唯一的寄存器映射。保持寄存器含 0..79 的连续通道配置、80 设备、81 解锁与
- * 82..209 的连续校准表；输入寄存器保留紧凑布局 0..26，并为每通道提供
- * 未校准前端物理量 2 寄存器扩展区 27..42。地址几何固定，SKU 只过滤未装配通道。
- */
+/*----------------------------------------------------------------------------*/
+/* 编译期几何守卫                                                             */
+/*----------------------------------------------------------------------------*/
 
-/* 编译期几何守卫，确保常量与布局关系不漂移。 */
 Q_ASSERT_STATIC(REG_MAP_DEV_BASE == BOARD_POSITION_COUNT * REG_MAP_CH_CFG_LEN);
 Q_ASSERT_STATIC(REG_MAP_UNLOCK_BASE == REG_MAP_DEV_BASE + 1U);
 Q_ASSERT_STATIC(REG_MAP_CAL_BASE == REG_MAP_UNLOCK_BASE + 1U);

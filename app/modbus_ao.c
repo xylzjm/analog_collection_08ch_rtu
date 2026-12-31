@@ -2,12 +2,9 @@
  * @file modbus_ao.c
  * @brief Modbus RTU 从站活动对象：镜像、地址合成与写事务。
  *
- * 本 AO 拥有 Modbus 数据空间的类型化镜像、保持寄存器写事务和协议路由；
- * modbus 核心在本 AO 的执行上下文中直接调用数据空间回调。reg_map 是它
- * 调用的纯线上映射。写事务遵循项目的原子性纪律——校验、带回读验证的同步
- * 固化、然后才更新镜像——固化成功的通道配置以 CONFIG_SET_SIG 发布。参数
- * 持久化由 param_store 拥有。线上从站地址由已固化基址与组合根上电采样并
- * 注入的拨码码合成，运行期不访问 GPIO。
+ * 数据空间回调在 modbus_slave_advance() 内同步执行；写事务须校验、固化并回读
+ * 成功后才更新镜像，配置写成功才发布 CONFIG_SET_SIG。持久化与线上映射分别
+ * 委托 param_store、reg_map；地址合成与模块边界见 docs/ao/modbus_ao.md。
  */
 
 #include "modbus_ao.h"
@@ -23,7 +20,11 @@
 
 Q_DEFINE_THIS_MODULE("modbus_ao")
 
-/* 由 ISR 事件端口投递的静态事件（QEVT_INITIALIZER，ROM）。 */
+/*----------------------------------------------------------------------------*/
+/* 内部事件与声明                                                             */
+/*----------------------------------------------------------------------------*/
+
+/* ISR 经事件端口投递的无参静态事件，置于 ROM。 */
 static QEvt const frameEvt     = QEVT_INITIALIZER(FRAME_SIG);
 static QEvt const txDoneEvt    = QEVT_INITIALIZER(TX_DONE_SIG);
 static QEvt const txTimeoutEvt = QEVT_INITIALIZER(TX_TIMEOUT_SIG);
@@ -36,7 +37,7 @@ static QState modbus_ao_serving(modbus_ao_t* const me, QEvt const* const e);
 /* 位掩码与故障辅助                                                           */
 /*----------------------------------------------------------------------------*/
 
-/** @brief 返回通道号对应的位掩码。 */
+/** @brief 将已装配的 0 基通道索引转为掩码；调用方保证索引有效。 */
 static uint8_t channel_bit(uint8_t ch)
 {
     return (uint8_t)(1U << ch);
@@ -62,7 +63,7 @@ static uint16_t fault_word(const modbus_ao_t* me)
     if ( me->store.commit_failed != 0U ) {
         latched |= REG_MAP_FAULT_PARAM_WRITE;
     }
-    /* b2 仅在存储可用时存在：存储失效时只报 b3。 */
+    /* b2 只扫描已装配通道；存储未打开时只报 b3，不误报加载失败。 */
     if ( me->store.db_ok != 0U ) {
         bool load_failed = (me->config.addr_ok == 0U)
                            || ((me->config.cfg_ok_mask & me->config.cal_ok_mask & channel_mask)
@@ -85,11 +86,9 @@ static uint16_t fault_word(const modbus_ao_t* me)
 /**
  * @brief 把所有键加载进镜像与变化检查基准。
  *
- * 配置键缺失/损坏时通道保持未配置；地址失败回默认 1 并保留加载故障。
- * 校准 KV 值即 32 B ch_cal_t；缺键、不可读或损坏均回恒等并清 cal_ok_mask 位，
- * 不阻断合法配置下发，故障字 b2 随之置位。
- * active_cal 与 config.cal 同时初始化，供本次启动及后续普通改配使用。
- * 空存储首启由默认表物化 cfg/addr/cal，cal 为 identity；加载失败也按 identity 兜底。
+ * cfg 缺失/损坏保持未配置，addr 回默认 1；cal 失败回 identity、清 cal_ok_mask，
+ * 均置 b2 且不阻断合法配置下发。config.cal 与 active_cal 同时初始化；空库由默认表物化。
+ * 加载与复位生效规则见 docs/ao/modbus_ao.md §5–§6。
  */
 static void load_all(modbus_ao_t* me)
 {
@@ -127,10 +126,8 @@ static void load_all(modbus_ao_t* me)
 /* 校准解锁                                                                   */
 /*----------------------------------------------------------------------------*/
 
-/** @brief 出厂校准解锁序列的第一魔数（产线内部约定）。 */
-#define CAL_UNLOCK_MAGIC_FIRST 0x4341U
-
-/** @brief 出厂校准解锁序列的第二魔数（产线内部约定）。 */
+/** @brief 出厂校准解锁的两个固定魔数；产线内部约定，不进入 KV。 */
+#define CAL_UNLOCK_MAGIC_FIRST  0x4341U
 #define CAL_UNLOCK_MAGIC_SECOND 0x4C31U
 
 /** @brief 固定的解锁魔数表；不进入 KV，解锁状态只存在于本 AO 的 RAM。 */
@@ -164,11 +161,15 @@ static modbus_slave_exception_t write_dev(modbus_ao_t* me,
         me->config.addr_ok      = 1U;
         me->store.commit_failed = 0U;
     }
-    /* PARAM_STORE_COMMIT_NO_CHANGE：有效镜像已持有请求的值。 */
+    /* NO_CHANGE：有效镜像已持有请求值，免写且保留 b1。 */
     return MODBUS_SLAVE_EX_NONE;
 }
 
-/** @brief 写入工厂校准解锁控制寄存器（保持寄存器 81）。 */
+/**
+ * @brief 写入工厂校准解锁控制寄存器（保持寄存器 81）。
+ *
+ * 错误写值清步骤但仍回 EX 00；解锁不置 b1，只改 RAM。
+ */
 static modbus_slave_exception_t write_unlock(modbus_ao_t* me,
                                              const uint8_t* buffer)
 {
@@ -187,7 +188,7 @@ static modbus_slave_exception_t write_unlock(modbus_ao_t* me,
     return MODBUS_SLAVE_EX_NONE;
 }
 
-/** @brief 写入单通道工厂校准块子区间：合并、校验、固化，仅更新维护镜像。 */
+/** @brief 写入单通道校准子区间：合并、校验、提交；成功（含免写）清 b1，仅更新维护镜像。 */
 static modbus_slave_exception_t write_cal(modbus_ao_t* me,
                                           uint8_t ch,
                                           uint16_t offset,
@@ -252,9 +253,8 @@ static modbus_slave_exception_t write_cfg(modbus_ao_t* me,
 /**
  * @brief 保持寄存器写入流水线：校验、固化、然后更新。
  *
- * 配置写入以帧为单位原子：固化成功且回读一致之前，既不更新镜像也不
- * 上报。校准写可覆盖单通道内任意完整寄存器子区间，仅更新镜像与 KV，
- * 不发布运行期配置事件。
+ * 配置与地址先定位、校验并固化/回读，成功才更新镜像；校准写仅维护镜像与 KV。
+ * 校准写不发布 CONFIG_SET_SIG，整帧边界与异常语义见 docs/ao/modbus_ao.md §6。
  */
 static modbus_slave_exception_t holding_write(modbus_ao_t* me,
                                               uint16_t start,
@@ -287,6 +287,7 @@ static modbus_slave_exception_t holding_write(modbus_ao_t* me,
 /* 数据空间回调                                                               */
 /*----------------------------------------------------------------------------*/
 
+/** @brief 线圈未映射；始终返回 EX 01。 */
 static modbus_slave_exception_t coils(void* ctx,
                                       uint16_t start,
                                       uint16_t count,
@@ -299,10 +300,10 @@ static modbus_slave_exception_t coils(void* ctx,
     (void)buffer;
     (void)mode;
 
-    /* 本产品无线圈：该数据空间本身未映射。 */
     return MODBUS_SLAVE_EX_ILLEGAL_FUNCTION;
 }
 
+/** @brief 离散输入未映射；始终返回 EX 01。 */
 static modbus_slave_exception_t discrete(void* ctx,
                                          uint16_t start,
                                          uint16_t count,
@@ -318,6 +319,7 @@ static modbus_slave_exception_t discrete(void* ctx,
     return MODBUS_SLAVE_EX_ILLEGAL_FUNCTION;
 }
 
+/** @brief 经 reg_map 读取遥测与前端量镜像；非读模式返回 EX 01。 */
 static modbus_slave_exception_t input(void* ctx,
                                       uint16_t start,
                                       uint16_t count,
@@ -341,6 +343,7 @@ static modbus_slave_exception_t input(void* ctx,
     }
 }
 
+/** @brief 路由保持寄存器读写；锁定只限制写事务，不限制读。 */
 static modbus_slave_exception_t holding(void* ctx,
                                         uint16_t start,
                                         uint16_t count,
@@ -364,9 +367,9 @@ static modbus_slave_exception_t holding(void* ctx,
 }
 
 /**
- * @brief 合成当前 Modbus 线上从站地址。
+ * @brief 合成线上地址 = 基址 + 构造时注入的拨码码。
  *
- * 使用构造时注入的拨码码，运行期不访问 GPIO；基址非法时回退为默认 1。
+ * 运行期不访问 GPIO；非法基址回默认 1，合法基址与 0..7 拨码保证结果为 1..247。
  */
 static uint8_t address(void* ctx)
 {
@@ -385,10 +388,9 @@ static uint8_t address(void* ctx)
 /*----------------------------------------------------------------------------*/
 
 /**
- * @brief 发布 CONFIG_SET_SIG；cfg 为新配置，cal 固定取本次启动 active_cal。
+ * @brief 发布 CONFIG_SET_SIG；cal 固定取本次启动的 active_cal。
  *
- * 启动加载与保持寄存器写流水线都使用它；param_store_save_cal() 不更新
- * active_cal，因此普通改配、同值重试不会让新校准系数提前生效。
+ * 校准写不更新 active_cal，普通改配与同值重试也不得让新系数提前生效。
  */
 static void publish_cfg(modbus_ao_t* me,
                         uint8_t ch,
@@ -406,6 +408,7 @@ static void publish_cfg(modbus_ao_t* me,
 /* ISR 事件端口                                                               */
 /*----------------------------------------------------------------------------*/
 
+/** @brief ISR 帧到达端口：只投递 FRAME_SIG。 */
 static void on_frame(void* ctx)
 {
     modbus_ao_t* me = (modbus_ao_t*)ctx;
@@ -413,6 +416,7 @@ static void on_frame(void* ctx)
     QACTIVE_POST(Q_ACTIVE_UPCAST(me), &frameEvt, NULL);
 }
 
+/** @brief ISR 应答完成端口：只投递 TX_DONE_SIG。 */
 static void on_sent(void* ctx)
 {
     modbus_ao_t* me = (modbus_ao_t*)ctx;
@@ -420,6 +424,7 @@ static void on_sent(void* ctx)
     QACTIVE_POST(Q_ACTIVE_UPCAST(me), &txDoneEvt, NULL);
 }
 
+/** @brief ISR 超时端口：只投递 TX_TIMEOUT_SIG。 */
 static void on_timeout(void* ctx)
 {
     modbus_ao_t* me = (modbus_ao_t*)ctx;
@@ -435,12 +440,10 @@ static void on_timeout(void* ctx)
 #define MODBUS_AO_DIAG_PERIOD_HEARTBEATS 60U
 
 /**
- * @brief 上报每个已启动 AO 事件队列的低水位。
+ * @brief 以 debug 级输出 TX 计数及已启动 AO 自启动以来的最低空闲水位。
  *
- * docs/qp-application-design.md 第 7 节的容量论证依赖调度性质（QV 每次
- * 激活派发一个事件，且 AoModbus 是最高优先级订阅者），而不依赖队列余量；
- * 本诊断把该论证变成实测证据。getQueueMin 报告自启动以来见过的最小空闲
- * 空间——启动突发与 8×100 Hz 长跑都在每个 AO 的一个数字里留下痕迹。
+ * 诊断用于验证 QV 的队列容量论证；未启动 AO 的 getQueueMin() 返回 0xFFFF。
+ * 调度性质见 docs/qp-application-design.md §7。
  */
 static void report_queue_watermarks(const modbus_ao_t* me)
 {
@@ -452,7 +455,7 @@ static void report_queue_watermarks(const modbus_ao_t* me)
     for ( prio = (uint8_t)APP_PRIO_CH_FIRST; prio <= (uint8_t)APP_PRIO_MODBUS; ++prio ) {
         uint16_t const min_free = QActive_getQueueMin(prio);
 
-        if ( min_free != 0xFFFFU ) { /* 未启动的 AO 返回哨兵值 */
+        if ( min_free != 0xFFFFU ) {
             elog_debug("modbus_ao", "qmin prio=%u free=%u",
                        (unsigned)prio, (unsigned)min_free);
         }
@@ -468,10 +471,10 @@ static const uint8_t additional[] = "8CH-AI-RTU";
 
 /** @brief 由功能码 0x11 上报的身份。 */
 static const modbus_slave_identity_t identity = {
-    0xFFU,                              /**< slave_id */
-    1U,                                 /**< is_running */
-    additional,                         /**< additional */
-    (uint16_t)(sizeof(additional) - 1U) /**< additional_length */
+    0xFFU,                              /**< 从站 ID：固定 0xFF。 */
+    1U,                                 /**< 运行状态：1 表示已运行。 */
+    additional,                         /**< 附加标识。 */
+    (uint16_t)(sizeof(additional) - 1U) /**< 附加标识长度，不含终止符。 */
 };
 
 void modbus_ao_ctor(modbus_ao_t* me,
@@ -516,12 +519,10 @@ void modbus_ao_ctor(modbus_ao_t* me,
         me->telemetry.status[ch]   = CH_STATUS_UNCONFIGURED;
     }
 
-    /* 参数数据库在此打开，加载在初始转换中执行；
-     * 打开失败由 param_store 记录日志。 */
+    /* 在构造内打开数据库；加载留到初始转换，打开失败由 param_store 记录。 */
     me->store.db_ok = param_store_open() ? 1U : 0U;
 
-    /* 本模块拥有配置中的回调与身份半边；核心会复制该表，实例内的副本
-     * 才是生效的那份。 */
+    /* 核心会复制配置表，生效的是从站实例内的副本。 */
     config                             = *slave_cfg;
     config.callbacks.ctx               = me;
     config.callbacks.coils             = &coils;
@@ -548,10 +549,9 @@ void modbus_ao_ctor(modbus_ao_t* me,
 /*----------------------------------------------------------------------------*/
 
 /**
- * @brief 顶层初始转换：启动加载，然后进入服务。
+ * @brief 初始转换：订阅、加载并发布已固化配置，再进入 Serving。
  *
- * 在 QActive_start() 内、QF_run() 之前执行：发布已加载的配置时，每个
- * 通道都已启动并完成订阅。
+ * 在 QActive_start() 内、QF_run() 之前执行；通道已先启动并完成订阅。
  */
 static QState modbus_ao_initial(modbus_ao_t* const me, void const* const par)
 {
@@ -559,7 +559,6 @@ static QState modbus_ao_initial(modbus_ao_t* const me, void const* const par)
 
     Q_UNUSED_PAR(par);
 
-    /* 订阅在初始转换中完成（QP/C 示例风格）。 */
     QActive_subscribe(Q_ACTIVE_UPCAST(me), MEASURE_SIG);
     QActive_subscribe(Q_ACTIVE_UPCAST(me), CJC_SIG);
     QActive_subscribe(Q_ACTIVE_UPCAST(me), CFG_APPLIED_SIG);

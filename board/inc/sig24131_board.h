@@ -20,7 +20,11 @@ extern "C" {
  */
 sig24131_status_t sig24131_board_ctor(uint8_t channel);
 
-/** @brief 构造每个已装配通道的驱动实例。 */
+/**
+ * @brief 构造每个已装配通道的驱动实例。
+ *
+ * @return SIG24131_OK，或首个构造失败的状态。
+ */
 sig24131_status_t sig24131_board_ctor_all(void);
 
 /**
@@ -32,10 +36,20 @@ sig24131_status_t sig24131_board_ctor_all(void);
  */
 sig24131_status_t sig24131_board_reset(uint8_t channel);
 
-/** @brief 复位所有器件并统一等待一次其稳定。 */
+/**
+ * @brief 逐个复位所有已装配器件，并统一等待一次稳定。
+ *
+ * @return 首个失败的复位状态，否则为 SIG24131_OK。
+ * @note 即使某个复位失败，仍继续发送其余复位；稳定等待由本函数完成。
+ */
 sig24131_status_t sig24131_board_reset_all(void);
 
-/** @brief 返回某个通道的驱动对象。 */
+/**
+ * @brief 返回某个通道的驱动对象。
+ *
+ * @param channel 从 0 开始的通道号。
+ * @return 驱动对象；通道无效时返回 NULL。
+ */
 sig24131_t* sig24131_board_get_device(uint8_t channel);
 
 #ifdef __cplusplus

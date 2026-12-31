@@ -26,14 +26,22 @@
 #ifndef _ELOG_CFG_H_
 #define _ELOG_CFG_H_
 
+/*----------------------------------------------------------------------------*/
+/* 日志输出配置                                                               */
+/*----------------------------------------------------------------------------*/
+
 /** @brief 启用日志输出。 */
 #define ELOG_OUTPUT_ENABLE
 
 /** @brief 编译期最大输出级别。 */
 #define ELOG_OUTPUT_LVL ELOG_LVL_DEBUG
 
-/** @brief 启用 EasyLogger 断言；log_init() 将其路由到 Q_onError()。 */
+/** @brief 启用断言；log_init() 注册的钩子将其转交 Q_onError()。 */
 #define ELOG_ASSERT_ENABLE
+
+/*----------------------------------------------------------------------------*/
+/* 缓冲区与过滤器                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 单行缓冲区大小；超长行会被截断。 */
 #define ELOG_LINE_BUF_SIZE 256
@@ -53,6 +61,10 @@
 /** @brief EasyLogger 追加的行结束符。 */
 #define ELOG_NEWLINE_SIGN "\r\n"
 
+/*----------------------------------------------------------------------------*/
+/* 颜色与输出格式                                                             */
+/*----------------------------------------------------------------------------*/
+
 /** @brief 颜色值；ELOG_COLOR_ENABLE 关闭时未使用。 */
 #define ELOG_COLOR_ASSERT  (F_MAGENTA B_NULL S_NORMAL)
 #define ELOG_COLOR_ERROR   (F_RED B_NULL S_NORMAL)
@@ -61,8 +73,7 @@
 #define ELOG_COLOR_DEBUG   (F_GREEN B_NULL S_NORMAL)
 #define ELOG_COLOR_VERBOSE (F_BLUE B_NULL S_NORMAL)
 
-/* 输出格式不带文件、函数和行号字段：elog.h 按 #ifdef 判定，赋 0 不生效，
- * 必须注释掉（全工程省约 0.86 KB ROM，既定约定）：
+/* ELOG_FMT_USING_* 必须保持未定义：elog.h 按 #ifdef 判定，赋 0 无效（见 README）。
  *   #define ELOG_FMT_USING_FUNC
  *   #define ELOG_FMT_USING_DIR
  *   #define ELOG_FMT_USING_LINE

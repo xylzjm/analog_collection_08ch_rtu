@@ -3,15 +3,20 @@
  * @brief RS485 测试：USART1 9600 8N1 帧收发与 DE 方向控制。
  */
 
-#include "board.h"
-#include "board_test.h"
-
 #include "SEGGER_RTT.h"
 
 #include "at32f421_wk_config.h"
 #include "wk_gpio.h"
 #include "wk_system.h"
 #include "wk_usart.h"
+
+#include "board.h"
+
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 常量与会话状态                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 发送/接收缓冲容量。 */
 #define RS485_TEST_BUF_SIZE 64U
@@ -29,8 +34,14 @@
 static const uint8_t default_frame[] = {
     0x01U, 0x03U, 0x00U, 0x00U, 0x00U, 0x01U, 0x84U, 0x0AU};
 
+/** @brief USART1 测试会话已建立。 */
 static uint8_t s_ready;
 
+/*----------------------------------------------------------------------------*/
+/* 内部辅助                                                                   */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 回读 DE，高电平为发送方向。 */
 static uint8_t de_read(void)
 {
     return (gpio_input_data_bit_read(USART_DE_GPIO_PORT, USART_DE_PIN)
@@ -39,6 +50,7 @@ static uint8_t de_read(void)
                : 0U;
 }
 
+/** @brief 设置 DE，非 0 电平选择发送方向。 */
 static void de_write(uint8_t level)
 {
     if ( level != 0U ) {
@@ -48,6 +60,7 @@ static void de_write(uint8_t level)
     }
 }
 
+/** @brief 按毫秒超时等待 USART 标志置位。 */
 static uint8_t rs485_wait_flag(uint32_t flag, uint32_t timeout_ms)
 {
     uint32_t start_tick;
@@ -61,6 +74,7 @@ static uint8_t rs485_wait_flag(uint32_t flag, uint32_t timeout_ms)
     return 1U;
 }
 
+/** @brief 初始化 9600 8N1，改用轮询并使 DE 回到接收态。 */
 static void rs485_setup(void)
 {
     bt_idle_all();
@@ -80,6 +94,7 @@ static void rs485_setup(void)
     s_ready = 1U;
 }
 
+/** @brief 先拉低 DE，关闭并复位 USART1，再恢复引脚。 */
 static void rs485_teardown(void)
 {
     gpio_init_type gpio_init_struct;
@@ -108,6 +123,7 @@ static void rs485_teardown(void)
     s_ready = 0U;
 }
 
+/** @brief 复用已建立会话；仅首次交互才执行 setup。 */
 static void ensure_ready(void)
 {
     if ( s_ready == 0U ) {
@@ -115,6 +131,11 @@ static void ensure_ready(void)
     }
 }
 
+/*----------------------------------------------------------------------------*/
+/* 收发与用例流程                                                             */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 拉高 DE 后发送，等 TDC 完成或超时后拉低 DE。 */
 static uint8_t rs485_send(uint8_t const* data, uint8_t len)
 {
     uint8_t i;
@@ -141,6 +162,7 @@ static uint8_t rs485_send(uint8_t const* data, uint8_t len)
     return 1U;
 }
 
+/** @brief 接收至缓冲满或静默超时，每收一字节刷新超时。 */
 static uint8_t rs485_recv(uint8_t* data, uint8_t max_len, uint32_t timeout_ms)
 {
     uint32_t start_tick;
@@ -179,6 +201,7 @@ static uint8_t rs485_recv(uint8_t* data, uint8_t max_len, uint32_t timeout_ms)
     return count;
 }
 
+/** @brief 输出发送结果与 DE 回读，不判定对端应答。 */
 static void rs485_send_and_report(uint8_t const* data, uint8_t len)
 {
     uint8_t ok;
@@ -193,6 +216,7 @@ static void rs485_send_and_report(uint8_t const* data, uint8_t len)
     (void)SEGGER_RTT_printf(0U, "de_after=%u\r\n", (unsigned)de_read());
 }
 
+/** @brief 串联发送与接收，用于半双工“发一帧收一帧”诊断。 */
 static void rs485_xfer(uint8_t const* data, uint8_t len, uint32_t timeout_ms)
 {
     uint8_t rx[RS485_TEST_BUF_SIZE];
@@ -204,6 +228,11 @@ static void rs485_xfer(uint8_t const* data, uint8_t len, uint32_t timeout_ms)
     (void)SEGGER_RTT_printf(0U, "rx_count=%u\r\n", (unsigned)rx_len);
 }
 
+/**
+ * @brief 执行默认或自定义帧的收发，并始终结束会话。
+ *
+ * @note 无响应只打印提示；PASS 要求发送成功且 DE 已释放。
+ */
 static void rs485_run(uint8_t const* data, uint8_t len)
 {
     uint8_t rx[RS485_TEST_BUF_SIZE];
@@ -241,6 +270,10 @@ static void rs485_run(uint8_t const* data, uint8_t len)
     }
     rs485_teardown();
 }
+
+/*----------------------------------------------------------------------------*/
+/* 子命令入口                                                                 */
+/*----------------------------------------------------------------------------*/
 
 void rs485_test_help(void)
 {

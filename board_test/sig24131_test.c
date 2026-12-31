@@ -3,14 +3,21 @@
  * @brief SIG24131 驱动层测试：配置写+回读校验、原始码读取与连续读稳定性。
  */
 
-#include "board.h"
-#include "board_test.h"
-#include "sig24131.h"
-#include "sig24131_board.h"
+#include <stddef.h>
 
 #include "SEGGER_RTT.h"
 
 #include "wk_system.h"
+
+#include "board.h"
+#include "sig24131.h"
+#include "sig24131_board.h"
+
+#include "board_test.h"
+
+/*----------------------------------------------------------------------------*/
+/* 常量与会话状态                                                             */
+/*----------------------------------------------------------------------------*/
 
 /** @brief 连续读稳定性判定阈值（24 位码值峰峰值上限）。 */
 #define SIG_TEST_STABLE_SPAN_MAX 4096
@@ -33,8 +40,14 @@
 /** @brief 原始寄存器帧最大 hex 字符数（含可选 0x 前缀之外的有效位）。 */
 #define SIG_TEST_REG_HEX_DIGITS_MAX 8U
 
+/** @brief SIG24131 测试会话已建立。 */
 static uint8_t s_ready;
 
+/*----------------------------------------------------------------------------*/
+/* 状态、配置与会话辅助                                                       */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 将 SIG24131 状态转为固定 RTT 文本，未知状态有统一兜底。 */
 static char const* sig_status_name(sig24131_status_t status)
 {
     switch ( status ) {
@@ -46,6 +59,7 @@ static char const* sig_status_name(sig24131_status_t status)
     return "ERR_UNKNOWN";
 }
 
+/** @brief 构造本用例固定的采样配置。 */
 static void sig_test_config_fill(sig24131_config_t* config)
 {
     sig24131_default_config(config);
@@ -57,6 +71,7 @@ static void sig_test_config_fill(sig24131_config_t* config)
     config->data_rate                 = SIG24131_RATE_10;
 }
 
+/** @brief 构造并复位全部器件；初始化错误仅报告，保留诊断入口。 */
 static void sig_setup(void)
 {
     sig24131_status_t status;
@@ -75,6 +90,7 @@ static void sig_setup(void)
     s_ready = 1U;
 }
 
+/** @brief 仅结束本用例建立的 SPI 会话，不回写器件寄存器。 */
 static void sig_teardown(void)
 {
     if ( s_ready != 0U ) {
@@ -83,6 +99,7 @@ static void sig_teardown(void)
     }
 }
 
+/** @brief 复用已建立会话；仅首次交互才执行 setup。 */
 static void ensure_ready(void)
 {
     if ( s_ready == 0U ) {
@@ -90,12 +107,14 @@ static void ensure_ready(void)
     }
 }
 
+/*----------------------------------------------------------------------------*/
+/* 原始寄存器访问                                                             */
+/*----------------------------------------------------------------------------*/
+
 /**
- * @brief 解析 24 位寄存器原始值（纯 hex 或 0x 前缀，允许前导零）。
+ * @brief 解析纯 hex 或 0x 前缀的 24 位寄存器值。
  *
- * @param text  数字文本。
- * @param value 解析结果输出。
- * @return 合法且不超过 0xFFFFFF 返回 1，否则返回 0。
+ * @return 最多 8 位且不超过 0xFFFFFF 返回 1，否则返回 0；允许前导零。
  */
 static uint8_t sig_reg_hex_parse(char const* text, uint32_t* value)
 {
@@ -140,8 +159,8 @@ static uint8_t sig_reg_hex_parse(char const* text, uint32_t* value)
 /**
  * @brief 通过器件端口发送一帧 4 字节寄存器访问。
  *
- * 库的 write_register/read_register 是静态内部函数，没有公开的寄存器级
- * API；这里复用 sig24131_t.port 的片选与 SPI 回调，按手册帧格式收发。
+ * @note 库没有公开的寄存器级 API，故复用端口的片选与 SPI 回调。
+ *       片选释放失败仅在传输成功时返回 ERR_IO，否则保留原错误。
  */
 static sig24131_status_t sig_reg_transact(sig24131_t* dev,
                                           const uint8_t* tx,
@@ -166,12 +185,9 @@ static sig24131_status_t sig_reg_transact(sig24131_t* dev,
 }
 
 /**
- * @brief 原始写入 24 位寄存器。
+ * @brief 不经配置结构原始写入 24 位寄存器。
  *
- * 原始写不经过 sig24131_config_t：之后任何重配置（write/run 等）都会按
- * 测试配置重写 CONF0/CONF1 并覆盖这里的值；写后用 cfg 读回验证。
- *
- * @note 命令解析已保证 value 不超过 24 位。
+ * @note 调用方已校验位宽；后续重配置会覆盖原值，应写后用 cfg 回读。
  */
 static sig24131_status_t sig_reg_write(sig24131_t* dev,
                                        uint8_t address,
@@ -188,9 +204,9 @@ static sig24131_status_t sig_reg_write(sig24131_t* dev,
 }
 
 /**
- * @brief 原始读取 24 位寄存器（真实 SPI 读回，不回显入参）。
+ * @brief 经 SPI 原始读取 24 位寄存器，不回显入参。
  *
- * @note 内部调用方均传入结果对象地址。
+ * @note 调用方保证结果指针有效；读取失败时不写入结果。
  */
 static sig24131_status_t sig_reg_read(sig24131_t* dev,
                                       uint8_t address,
@@ -212,6 +228,7 @@ static sig24131_status_t sig_reg_read(sig24131_t* dev,
     return status;
 }
 
+/** @brief 依次读回 CONF0/CONF1，任一步失败则停止输出。 */
 static void sig_raw_config_print(sig24131_t* dev, uint8_t channel)
 {
     uint32_t conf0;
@@ -237,6 +254,11 @@ static void sig_raw_config_print(sig24131_t* dev, uint8_t channel)
                             (unsigned)conf1);
 }
 
+/*----------------------------------------------------------------------------*/
+/* 采样与用例流程                                                             */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 读取并打印当前配置字段，不回显请求的配置。 */
 static void sig_config_print(sig24131_t* dev, uint8_t channel)
 {
     sig24131_config_t config;
@@ -259,6 +281,11 @@ static void sig_config_print(sig24131_t* dev, uint8_t channel)
         (unsigned)config.data_rate);
 }
 
+/**
+ * @brief 连续采样并按 24 位码值峰峰值判稳，调用方保证 count 非零。
+ *
+ * @return 读失败或 span 超限返回 0，其余返回 1。
+ */
 static uint8_t sig_samples_print(sig24131_t* dev,
                                  uint8_t channel,
                                  uint8_t count)
@@ -316,6 +343,7 @@ static uint8_t sig_samples_print(sig24131_t* dev,
     return 0U;
 }
 
+/** @brief 执行写配置回读、落定等待与八点采样，最后结束会话。 */
 static void sig_run(uint8_t channel)
 {
     sig24131_config_t config;
@@ -372,6 +400,10 @@ static uint8_t sig_cfg_write_arg_parse(char* tok[],
     return 0U;
 }
 
+/*----------------------------------------------------------------------------*/
+/* 子命令入口                                                                 */
+/*----------------------------------------------------------------------------*/
+
 void sig24131_test_help(void)
 {
     (void)SEGGER_RTT_printf(0U,
@@ -402,6 +434,7 @@ void sig24131_test_help(void)
 
 void sig24131_test_exec(char* tok[], uint8_t argc)
 {
+    int32_t code;
     uint32_t channel;
     uint32_t count;
     uint32_t value;
@@ -491,8 +524,6 @@ void sig24131_test_exec(char* tok[], uint8_t argc)
         return;
     }
     if ( bt_str_eq(tok[0], "read") != 0U ) {
-        int32_t code;
-
         if ( (argc != 2U) || (bt_u32_parse(tok[1], &channel) == 0U)
              || (channel >= BOARD_CHANNEL_COUNT) ) {
             bt_error_print();

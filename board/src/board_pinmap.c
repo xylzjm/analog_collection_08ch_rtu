@@ -1,10 +1,12 @@
-#include "board_pinmap.h"
-
 #include <stddef.h>
 
-/**
- * @brief 由端口字母与引脚号生成绑定项，标签与端口/引脚由同一组参数派生。
- */
+#include "board_pinmap.h"
+
+/*----------------------------------------------------------------------------*/
+/* 引脚绑定                                                                   */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 由端口字母与引脚号生成绑定项，保证标签与硬件绑定一致。 */
 #define PIN_BIND(port, pin_num) \
     {GPIO##port, GPIO_PINS_##pin_num, "P" #port #pin_num}
 
@@ -68,7 +70,7 @@ static const board_pin_binding_t ncs_bindings[BOARD_CHANNEL_COUNT] = {
 };
 #endif
 
-/** @brief 固定使用新板的 COM 引脚绑定。 */
+/** @brief 新板的 COM/CV/nCS 引脚绑定。 */
 static const board_pin_binding_t com_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(B, 3),
     PIN_BIND(C, 15),
@@ -88,7 +90,6 @@ static const board_pin_binding_t com_bindings[BOARD_CHANNEL_COUNT] = {
 #endif
 };
 
-/** @brief 固定使用新板的 CV 引脚绑定。 */
 static const board_pin_binding_t cv_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(B, 5),
     PIN_BIND(F, 0),
@@ -108,7 +109,6 @@ static const board_pin_binding_t cv_bindings[BOARD_CHANNEL_COUNT] = {
 #endif
 };
 
-/** @brief 固定使用新板的 nCS 引脚绑定。 */
 static const board_pin_binding_t ncs_bindings[BOARD_CHANNEL_COUNT] = {
     PIN_BIND(B, 6),
     PIN_BIND(C, 14),
@@ -135,6 +135,10 @@ static const board_pin_binding_t addr_switch_bindings[BOARD_ADDR_SWITCH_COUNT] =
     PIN_BIND(B, 7),
 };
 
+/*----------------------------------------------------------------------------*/
+/* 板级接口                                                                   */
+/*----------------------------------------------------------------------------*/
+
 void board_pinmap_init(void)
 {
     gpio_init_type gpio_init_struct;
@@ -147,6 +151,7 @@ void board_pinmap_init(void)
     crm_periph_clock_enable(CRM_GPIOC_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_GPIOF_PERIPH_CLOCK, TRUE);
 
+    /* 先设置输出电平再初始化输出，避免初始化期间误选 SIG24131。 */
     for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
         pin = board_pinmap_com(ch);
         gpio_bits_reset(pin->port, pin->pin);
@@ -173,6 +178,7 @@ void board_pinmap_init(void)
         gpio_init(pin->port, &gpio_init_struct);
     }
 
+    /* 拨码依赖外部上拉，不启用 MCU 内部上下拉。 */
     gpio_default_para_init(&gpio_init_struct);
     gpio_init_struct.gpio_mode = GPIO_MODE_INPUT;
     gpio_init_struct.gpio_pull = GPIO_PULL_NONE;
