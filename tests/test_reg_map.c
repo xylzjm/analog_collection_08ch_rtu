@@ -5,7 +5,6 @@
  * @brief reg_map 纯逻辑的宿主测试：几何、读写、写定位、子区间合并与故障字。
  */
 
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 

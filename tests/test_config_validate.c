@@ -8,7 +8,6 @@
 #include <string.h>
 
 #include "channel_rules.h"
-#include "float_util.h"
 #include "reg_map.h"
 
 /*----------------------------------------------------------------------------*/
