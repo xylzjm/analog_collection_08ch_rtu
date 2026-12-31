@@ -25,9 +25,11 @@ static void sample(cold_junction_ao_t* me)
     float temp = 0.0f;
     uint8_t valid;
     tmp75_status_t st;
+    cjc_evt_t* evt;
 
     st = tmp75_read_temperature(me->dev, &temp);
-    if ( (st == TMP75_OK) && (temp >= COLD_JUNCTION_AO_MIN_TEMP_C)
+    if ( (st == TMP75_OK)
+         && (temp >= COLD_JUNCTION_AO_MIN_TEMP_C)
          && (temp <= COLD_JUNCTION_AO_MAX_TEMP_C) ) {
         if ( me->err_cnt != 0U ) {
             elog_info("cold_junction_ao", "sensor recovered (previous errors=%u)",
@@ -55,13 +57,11 @@ static void sample(cold_junction_ao_t* me)
     valid = (uint8_t)((me->have_reading != 0U)
                       && (me->err_cnt < COLD_JUNCTION_AO_ERR_LIMIT));
 
-    {
-        cjc_evt_t* evt = Q_NEW(cjc_evt_t, CJC_SIG);
+    evt = Q_NEW(cjc_evt_t, CJC_SIG);
 
-        evt->temp_c = me->temp_c;
-        evt->valid  = valid;
-        QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
-    }
+    evt->temp_c = me->temp_c;
+    evt->valid  = valid;
+    QACTIVE_PUBLISH(&evt->super, Q_ACTIVE_UPCAST(me));
 }
 
 void cold_junction_ao_ctor(cold_junction_ao_t* me,
