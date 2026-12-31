@@ -3,7 +3,8 @@
 协议终结者：拥有 `modbus_slave` 实例（USART1/TMR14 经板级端口）、数据空间类型化镜像与
 保持寄存器写事务（校验 → 固化 → 镜像/发布）；参数持久化委托 `app/param_store.*`（FlashDB
 `fdb_kvdb` 归它所有），配置与地址边界校验委托 `app/config_validate.*`，`reg_map` 是它调用的
-纯映射。一个 AO 一个文件（`app/modbus_ao.h/.c`）。总体设计见 `docs/qp-application-design.md`。
+操作级纯模块（读取编码、写定位与候选合并）。一个 AO 一个文件（`app/modbus_ao.h/.c`）。
+总体设计见 `docs/qp-application-design.md`。
 
 ## 1. 基线与范围
 
@@ -24,7 +25,8 @@
 `active_cal[]` 是本次启动已下发/生效的工厂系数快照。
 镜像本身就是变化检查快照，`active_cal[]` 则只由启动加载初始化、由 CONFIG_SET 发布读取。
 `cal_unlocked/unlock_step` 只存在于 AO RAM，不属于配置镜像或 KV，复位自动回到锁定。
-FC01/02/05/15 无数据空间，回 EX 01；冷端+设备故障由输入寄存器 26 上报。
+FC01/02/05/15 无数据空间，`coils()`/`discrete()` 回调直接返回 EX 01；冷端+设备故障由
+输入寄存器 26 上报。
 
 ## 2. 职责与不变量
 
@@ -35,10 +37,12 @@ FC01/02/05/15 无数据空间，回 EX 01；冷端+设备故障由输入寄存�
 2. **校准维护语义**：校准默认锁定，解锁只存在于 RAM。**锁定只限制校准区 82..209 的写入，
    读取始终放行**：未解锁时 FC03 读 82..209、FC04 读 27..42 都成功并返回当前镜像值。
    未解锁时任何写入范围触及 82..209 的整帧返回 EX 02。解锁后校准写入才进入事务；
-   写入先用当前 `config.cal[ch]` 编码候选块、只覆盖写入的连续寄存器子区间，再解码并用
-   `ch_cal_validate()` 校验整通道四槽候选；保存并回读成功后更新维护镜像，未写入的寄存器保持
-   现值（允许跨槽、半字或非对齐的连续子区间）。跨通道写由 `holding_write()` 检查并返回
-   EX 02。校准写不更新 `active_cal[]`，不发布 `CONFIG_SET_SIG`、不重配通道。普通改配和同值
+   写入先经 `reg_map_holding_write_locate()` 定位到单通道 16 寄存器块内的连续子区间
+   （锁定守卫、单跨度判定与 SKU 过滤都在定位内），再由 `reg_map_cal_merge()` 在当前
+   `config.cal[ch]` 上读-改-写生成整通道四槽候选，交给 `ch_cal_validate()` 校验；
+   保存并回读成功后更新维护镜像，未写入的寄存器保持现值（允许跨槽、半字或非对齐的
+   连续子区间）。跨通道写由写定位直接返回 EX 02。校准写不更新 `active_cal[]`，
+   不发布 `CONFIG_SET_SIG`、不重配通道。普通改配和同值
    重试也携带旧 `active_cal[]`，需复位或重新上电后启动加载才把新已固化值同时写入
    `config.cal[]` 与 `active_cal[]`。
 3. **地址合成**：最终线上地址 = 寄存器 80 的基址 + 组合根上电采样一次的拨码码。
@@ -55,10 +59,13 @@ FC01/02/05/15 无数据空间，回 EX 01；冷端+设备故障由输入寄存�
    启动仍在 Serving entry 的 `modbus_slave_start()`。
 
 模块边界：AoModbus 仍拥有镜像、写事务（校验 → 固化 → 更新镜像/发布的顺序不变）、事件、
-从站、地址合成与故障字；`config_validate`/`ch_cal_validate` 是纯校验（写路径由 AO 在事务内
-调用，KV 加载路径由 `param_store` 在键边界调用），`param_store` 负责 KV 读写、同值免写与
-写后回读验证（不更新镜像），三者都不持有 AO 状态、不回调活动对象：唯一的调用方向是
-AoModbus 调它们，`param_store` 加载时再调用两个纯校验模块。
+从站、地址合成与故障字；`reg_map` 提供读取编码（`reg_map_holding_read()`/
+`reg_map_input_read()`）、写定位（`reg_map_holding_write_locate()`）与候选合并
+（`reg_map_ch_merge()`/`reg_map_cal_merge()`），不含 AO 状态；`config_validate`/
+`ch_cal_validate` 是纯校验（写路径由 AO 在事务内调用，KV 加载路径由 `param_store`
+在键边界调用），`param_store` 负责 KV 读写、同值免写与写后回读验证（不更新镜像），
+三者都不持有 AO 状态、不回调活动对象：唯一的调用方向是 AoModbus 调它们，
+`param_store` 加载时再调用两个纯校验模块。
 
 ## 3. 事件契约（本 AO 相关行）
 
@@ -76,7 +83,8 @@ AoModbus 调它们，`param_store` 加载时再调用两个纯校验模块。
 
 ## 4. 寄存器映射（0 基线地址）
 
-纯映射的跨度表、寻址与编解码接口见 `docs/component/reg_map.md`；面向用户的地址、码表、
+纯映射的几何布局、读取编码、写定位与编解码布局见 `docs/component/reg_map.md`；
+面向用户的地址、码表、
 异常与操作说明见 `docs/manual/modbus_registers.md`。两处契约必须同步。
 
 ### 保持寄存器（FC03 读 / FC06、FC16 写）
@@ -130,18 +138,18 @@ FC04 读取：允许跨 26/27 的系统区到前端区边界，也允许跨各�
 ### 读路径
 
 ```text
-FC03 → holding(): reg_map_holding_read_check(start,count) 纯范围/SKU 前缀校验
-        → 按地址分段拼装 0..79 配置 / 80 设备 / 81 解锁状态 / 82..209 校准
-        → 可跨上述任一边界，锁定状态不参与判定，单帧 ≤125
-FC04 → input(): reg_map_input_read_check(start,count) 纯范围/SKU 前缀校验
-        → start<27 时先 reg_map_input_encode() 覆盖 0..26，剩余部分
-          （或 start>=27 时的全部）由 reg_map_frontend_encode() 按绝对地址一次编码（支持跨通道块）
+FC03 → holding(): 构造 reg_map_holding_view_t（配置 / 地址 / 校准 / 解锁的镜像快照）
+        → reg_map_holding_read(view,start,count,buf) 校验 + 分段编码一体
+        → 可跨 0..79 / 80 / 81 / 82..209 任一边界，锁定状态不参与判定，单帧 ≤125
+FC04 → input(): 构造 reg_map_input_view_t（测量值 / 状态 / 冷端 / 故障字 / 前端 M 快照）
+        → reg_map_input_read(view,start,count,buf) 校验 + 分段编码一体
         → 可跨 26/27 与各前端块，锁定状态不参与判定
+coils() / discrete(): 无数据空间，直接返回 MODBUS_SLAVE_EX_ILLEGAL_FUNCTION（EX 01）
 ```
 
 读取不写镜像、不改解锁状态、不触发 KV/Flash；越界、`count==0`、未装配通道前缀、未装配
-前端区间或跨入这些区间的请求回 EX 02。`spans[]` 与 `reg_map_check()` 的映射保持不变，
-仍用于写路径。
+前端区间或跨入这些区间的请求回 EX 02。范围判定、SKU 过滤与分段编码都在 `reg_map` 内的
+同一次调用完成，`modbus_ao.c` 不再做地址几何算术或块编解码。
 
 ## 5. 解锁、故障字与存储边界
 
@@ -158,8 +166,9 @@ FC04 → input(): reg_map_input_read_check(start,count) 纯范围/SKU 前缀校�
 - 复位/重新上电通过重新构造 AO 回锁定，无自动超时，无显式重新锁定命令。
 
 **锁定只限制校准区 82..209 的写入，不限制读**：未解锁时任何写入范围触及 82..209 的整帧
-EX 02，而读取 82..209 与输入 27..42 始终放行并返回当前镜像值。`reg_map_cal_touches()`
-只做范围判断；`holding()` 只在写分支用它加解锁状态守卫，`input()` 已无锁定守卫。
+EX 02，而读取 82..209 与输入 27..42 始终放行并返回当前镜像值。锁定守卫并入
+`reg_map_holding_write_locate(start,count,cal_unlocked,&out)`：定位时发现未解锁且范围触及
+82..209 即整帧 EX 02；读接口不接收解锁状态，因此始终放行。
 
 ### 设备故障位域（输入寄存器 26）
 
@@ -208,10 +217,20 @@ AoModbus (top, 初始 → Serving)
 `CONFIG_SET_SIG{ch,cfg,cal}` 时 cal 取自 active_cal，再进 Serving。
 Serving 处理 FRAME/TX 事件与三类镜像/记账事件，校准写事务不形成新状态。
 
+### 写路径分派
+
+写路径统一收在 `holding_write()`：先调 `reg_map_holding_write_locate()` 定位（含锁定守卫、
+单跨度、单通道块内与 SKU 过滤），再按定位结果分派四个文件内静态处理函数
+`write_dev()`/`write_unlock()`/`write_cfg()`/`write_cal()`，各自完成全量校验、
+`param_store_save_*`、镜像更新与发布；`holding()` 只构造视图调读接口，`input()`/`holding()`
+都不含地址几何算术与块编解码细节。
+
 ### 原有配置/地址写
 
 ```text
-reg_map_check → 单通道配置块或寄存器 80 → 全量校验（config_validate / config_addr_valid）
+reg_map_holding_write_locate() → REG_MAP_WRITE_CH_CFG（通道块内子区间）
+                               或 REG_MAP_WRITE_DEV（单字）
+→ 全量校验（config_validate / config_addr_valid）
 → param_store_save_cfg/save_addr（收 current/current_ok 镜像快照）：
   同值免写比较、写入 + 无条件读回 + 长度/memcmp 都在 param_store 内完成
 → OK：更新镜像、清 b1；配置另清 applied 位并发布 CONFIG_SET_SIG（cal=active_cal），地址不发布
@@ -228,9 +247,10 @@ reg_map_check → 单通道配置块或寄存器 80 → 全量校验（config_va
 ### 校准写事务
 
 ```text
-reg_map_check + 写分支的锁定边界（仅写，读不经此处）
-→ 命中连续校准跨度 REG_SPAN_CH_CAL；holding_write() 的单通道包含检查保证起止落在同一通道 16 寄存器块内，跨通道/跨跨度先回 EX 02
-→ 再按写入子区间在 config.cal[ch] 现值上读-改-写生成候选并解码（未写入的寄存器保持现值）
+reg_map_holding_write_locate(..., cal_unlocked, ...)：锁定守卫 + 单跨度 + 单通道块内
++ SKU 过滤（仅写，读不经此处）→ REG_MAP_WRITE_CH_CAL；锁定、跨通道/跨跨度先回 EX 02
+→ reg_map_cal_merge() 按写入子区间在 config.cal[ch] 现值上读-改-写生成整通道候选
+  （未写入的寄存器保持现值）
 → ch_cal_validate() 校验整通道四槽候选（全部有限且在 k/b 限幅内），非法回 EX 03，不改镜像/Flash
 → param_store_save_cal（收 current/current_ok 镜像快照）：有效镜像同值且 cal_ok_mask
   对应位为 1 时同值免写，否则以 32 B ch_cal_t 提交并回读验证

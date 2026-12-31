@@ -1,14 +1,14 @@
 # QP 应用层总体设计（8 通道模拟量采集 RTU）
 
 本文是 `app/` 层设计总体卷：模块地图、事件契约、数据/配置模型、容量与启动。AO 细节见
-`docs/ao/`，纯寄存器映射见 `docs/component/reg_map.md`：
+`docs/ao/`，数据空间映射见 `docs/component/reg_map.md`：
 
 | 文档 | 对象 |
 | --- | --- |
 | `docs/ao/channel_ao.md` | `AoChannel` 通道采集 AO（同类 ×8，`app/channel_ao.h/.c`） |
 | `docs/ao/cold_junction_ao.md` | `AoColdJunction` 冷端温度 AO（TMP75，`app/cold_junction_ao.h/.c`） |
 | `docs/ao/modbus_ao.md` | `AoModbus` Modbus 从站 AO（镜像+写事务+故障位域，持久化经 `param_store`，`app/modbus_ao.h/.c`） |
-| `docs/component/reg_map.md` | `reg_map` 纯寄存器映射（寻址/编解码，无状态，`app/reg_map.h/.c`） |
+| `docs/component/reg_map.md` | `reg_map` 数据空间映射（读取编码、写定位与候选合并，无状态，`app/reg_map.h/.c`） |
 | `docs/component/channel_cal.md` | `channel_cal` 工厂校准纯逻辑（恒等/限幅，`app/channel_cal.h/.c`） |
 
 支持模块（非 AO，无独立文档）：`config_validate`（`app/config_validate.h/.c`，纯逻辑的配置
@@ -51,8 +51,9 @@ KV schema/默认表与写后回读验证），被 AoModbus 的写事务与启动
    没打开只报 b3，不把"未加载"误报成"加载失败"）；b2 扫描只看已装配通道（SKU
    掩码，未装配位置不报故障）。
 5. **reg_map 独立纯模块；存储与校验抽成 param_store/config_validate**：`reg_map` 是
-   互操作规格的函数化（地址、编解码、异常口径），无状态、可独立宿主测试、读回调与写事务
-   共用——独立成模块的理由不变。持久化原先折叠进 `modbus_ao.c`，但它本质是纯 IO 边界：
+   互操作规格的函数化（几何、读取编码、写定位与异常口径），无状态、可独立宿主测试、
+   读回调与写事务共用——独立成模块的理由不变。持久化原先折叠进 `modbus_ao.c`，
+   但它本质是纯 IO 边界：
    现抽为 `param_store`（拥有 `fdb_kvdb` 单实例、KV schema/默认表与写后回读验证，全部
    `fdb_*` 入口只在这一个生产 TU），配置与地址校验抽为纯逻辑 `config_validate`（校验+归一化
    同一次操作、失败不改入参，写事务与 KV 读入共用）。两者都不持有 AO 状态、不回调活动
@@ -126,7 +127,8 @@ AoModbus 负责协议终结、类型化镜像、写事务、地址与故障位�
 帧事件来自 ISR 需独立队列吸收；EX 04 要求同步固化完成后再返回。
 地址合成使用 KV 基址与构造时注入的拨码码：组合根上电采样一次，AoModbus 只保存
 `dip_code`，不访问 GPIO。
-被动模块共四个：`reg_map`（无状态纯映射，由数据空间回调内联调用）、`config_validate`
+被动模块共四个：`reg_map`（操作级纯模块：读取编码、写定位与候选合并，由数据空间回调
+与写事务调用）、`config_validate`
 （纯校验+归一化与基址校验，写事务与 KV 加载共用）、`channel_cal`（工厂校准纯逻辑，
 `holding_write()` 与 `param_store` 加载共用）与 `param_store`（FlashDB KV 读写、同值
 免写与写后回读验证）。四者都不持有 AO 状态、不回调活动对象，只有 AO 与 `param_store`
@@ -331,7 +333,7 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
   或统计窗观测日志；L2 状态机轨迹仅在 `app_test` 编译。异常现场 `Q_onError` RTT
   直写（ISR 安全）；不使用 QS/QSpy。
 - 宿主测试 6 个纯逻辑可执行（`tests/run_host_tests.ps1`，`-Suite fast|full`，默认
-  `fast`；当前两层等价）：`test_reg_map`（纯映射、工厂跨度/编解码）、`test_config_validate`
+  `fast`；当前两层等价）：`test_reg_map`（纯映射、读取编码与写定位/候选合并）、`test_config_validate`
   （`config_validate` 的配置校验+归一化与基址校验）、`test_analog_input_convert`
   （仅头文件纯数学公式、未校准 M、`corrected` 分派与工厂 k/b 顺序锚点）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、`test_channel_filter`（码值滤波纯模块）、
   `test_channel_filter_disabled`（同一源以 `CHANNEL_FILTER_ENABLE=0` 编译的直通

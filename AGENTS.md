@@ -11,7 +11,7 @@ QP/C 8.1.3（QV 内核）。EIDE 是唯一的构建系统——不存在 Makefil
   SIG24131/TMP75/I2C/Modbus 资源、日志链路、Flash 分区、QP 移植层与断言策略。
 - 应用设计位于 `docs/`：`qp-application-design.md`（活动对象划分、事件契约、
   容量、设计理由）、`docs/ao/*.md`（每个活动对象一篇）、
-  `docs/component/reg_map.md`（纯寄存器映射）以及
+  `docs/component/reg_map.md`（数据空间映射与写定位）以及
   `docs/component/channel_cal.md`（工厂校准纯逻辑）。
 - 设计行为发生变化时，同步更新文档；源码注释只保留简短的 Doxygen `@brief` 行。
 - 文档与源码均为 UTF-8 无 BOM。文档使用 CRLF；源码保留各文件原有换行（多数为
@@ -99,8 +99,9 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 ## 应用层
 
 - 满载板：10 个活动对象，每个已焊接位置一个 AoChannel，优先级 2..9，
-  AoColdJunction 10，AoModbus 11，外加纯模块 `reg_map`、`channel_cal`（工厂系数
-  恒等/限幅/32 B `ch_cal_t`）、`channel_filter`（码值中值-3+EMA 滤波，编译期参数单一出处
+  AoColdJunction 10，AoModbus 11，外加纯模块 `reg_map`（读取编码、写定位与候选合并）、
+  `channel_cal`（工厂系数恒等/限幅/32 B `ch_cal_t`）、
+  `channel_filter`（码值中值-3+EMA 滤波，编译期参数单一出处
   `channel_filter.h`；`do_sample()` 内先滤码值，`analog_input_convert()` 经 `ops->convert`
   完成 raw→M→工厂 k/b→工程量，`context.gain/offset` 承载工厂 k/b，恒等 1/0。AO 随后施加
   用户 cfg.gain/cfg.offset 并检查有限，M 由纯 `analog_input_convert_frontend()` 单独计算；
@@ -113,7 +114,8 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
   活动对象之间永不抢占；ISR 只向各自的队列投递事件。SysTick（1 ms）是 QP 时间事件
   和 `board_tick_get()` 的唯一节拍源。
 - AoModbus 拥有带类型的 Modbus 镜像、保持寄存器写事务（校验 -> 带回读验证的同步
-  提交 -> 镜像 -> 发布）、从站组装、地址合成与故障字；持久化委托 `param_store`，边界校验
+  提交 -> 镜像 -> 发布）、从站组装、地址合成与故障字；读取编码、写定位与候选合并委托
+  `reg_map`，持久化委托 `param_store`，边界校验
   委托 `config_validate`/`ch_cal_validate`。镜像本身就是变更检查快照（没有独立的快照）。
   线上从站地址 = `dev/addr` 基址（1..240）+ 组合根上电采样并锁存的 3 位拨码码（0..7）；寄存器 80
   与 KV 只保存基址。`main()` 在 `board_init()` 返回后调用 `dip_switch_read()` 一次，将 0..7 的
@@ -147,8 +149,10 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
   它只做存储、加载值校验与回读验证，不更新 AO 镜像：保存路径不重复写事务已做的校验
   （收 `current/current_ok` 镜像快照做同值免写），加载路径在键边界复用
   `config_validate`/`ch_cal_validate`/`config_addr_valid`，日志仍用 `modbus_ao`
-  标签。`modbus_ao.c` 不再包含 FlashDB 代码/头文件，只保留镜像、写事务（`holding_write()`
-  调 `config_validate`/`config_addr_valid` 与 `param_store_save_*` 后更新镜像）、启动加载
+  标签。`modbus_ao.c` 不再包含 FlashDB 代码/头文件，也不做地址几何算术与块编解码细节，
+  只保留镜像、写事务（`holding_write()` 先经 `reg_map_holding_write_locate()` 定位，
+  再分派静态 `write_dev/write_unlock/write_cfg/write_cal` 调 `config_validate`/
+  `config_addr_valid` 与 `param_store_save_*` 后更新镜像）、启动加载
   （`load_all()` 调 `param_store_load_*` 并维护 mask/active_cal）、事件、从站、地址与故障字。
   cal 随 cfg/dev 进入默认表并预写 identity，KV 值直接为 32 B `ch_cal_t`，无头字段。持久化
   写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`/`caltest`）在目标板上覆盖，但不模拟
@@ -218,8 +222,11 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 - 依赖 IEEE 有序比较判断 NaN/Inf 的代码，在未重新论证比较语义、编译选项和错误码前，
   不得启用 fast-math/finite-math 优化。
 - 若违反不变量必须产生产品定义的异常码或安全降级，则保留实际边界的处理，不能为了减少
-  检查而删除恢复路径、故障位或必要日志。例如 AO 的 `holding_write()` 已用
-  `config_addr_valid()` 校验地址基址范围时，`param_store_save_addr()` 不再重复基址校验，
+  检查而删除恢复路径、故障位或必要日志。例如 AO 的 `holding_write()` 已由
+  `reg_map_holding_write_locate()` 保证范围、单通道块与锁定，四个处理函数只做值语义校验
+  （`config_validate`/`config_addr_valid`/`ch_cal_validate`）与 `param_store_save_*`，
+  不重复范围检查；写事务已用 `config_addr_valid()` 校验地址基址范围时，
+  `param_store_save_addr()` 不再重复基址校验，
   但仍保留数据库不可用时由写事务回 EX 04 的路径。
 - 影响协议可达性的最终出口安全兜底必须保留：地址回调保证线上地址为 1..247，组合根拨码采样
   失败按码 0、非法基址或加载失败按设计回退，b2/b3 与 SKU 掩码语义不变；公共 API 已承诺的
@@ -268,7 +275,7 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
      `-Suite full`；涉及 `app/`、`board/`、`board_test/`、`app_test/` → 对应 target
      rebuild＋上板验证（宿主无覆盖）；只改文档/生成代码 → 按上表处理。
    - 宿主只有 6 个纯逻辑可执行，全部位于 `tests/`（扁平），均归属 `fast`：
-     `test_reg_map`（纯映射与工厂跨度/编解码）、`test_config_validate`（`config_validate`
+     `test_reg_map`（纯映射、读取编码与写定位/候选合并）、`test_config_validate`（`config_validate`
      的配置校验+归一化与从站基址校验，含失败不改入参）、`test_channel_cal`（限幅、KV 布局与事件尺寸）、
      `test_analog_input_convert`
      （`board/inc/analog_input_convert.h` 中仅头文件的纯数学转换公式与 `corrected`

@@ -34,30 +34,42 @@ static QState modbus_ao_initial(modbus_ao_t* const me, void const* const par);
 static QState modbus_ao_serving(modbus_ao_t* const me, QEvt const* const e);
 
 /*----------------------------------------------------------------------------*/
+/* 位掩码与故障辅助                                                           */
+/*----------------------------------------------------------------------------*/
+
+/** @brief 返回通道号对应的位掩码。 */
+static uint8_t channel_bit(uint8_t ch)
+{
+    return (uint8_t)(1U << ch);
+}
+
+/** @brief 锁存写失败故障位并返回从站设备故障异常码（EX 04）。 */
+static modbus_slave_exception_t store_failure(modbus_ao_t* me)
+{
+    me->store.commit_failed = 1U;
+    return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
+}
+
+/*----------------------------------------------------------------------------*/
 /* 故障字                                                                     */
 /*----------------------------------------------------------------------------*/
 
 /** @brief 合成设备故障字寄存器的值。 */
 static uint16_t fault_word(const modbus_ao_t* me)
 {
-    uint16_t latched = 0U;
-    uint8_t ch;
+    uint16_t latched     = 0U;
+    uint8_t channel_mask = (uint8_t)((1U << BOARD_CHANNEL_COUNT) - 1U);
 
     if ( me->store.commit_failed != 0U ) {
         latched |= REG_MAP_FAULT_PARAM_WRITE;
     }
     /* b2 仅在存储可用时存在：存储失效时只报 b3。 */
     if ( me->store.db_ok != 0U ) {
-        uint8_t load_failed = (me->config.addr_ok == 0U) ? 1U : 0U;
+        bool load_failed = (me->config.addr_ok == 0U)
+                           || ((me->config.cfg_ok_mask & me->config.cal_ok_mask & channel_mask)
+                               != channel_mask);
 
-        for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
-            if ( ((me->config.cfg_ok_mask & (uint8_t)(1U << ch)) == 0U)
-                 || ((me->config.cal_ok_mask & (uint8_t)(1U << ch)) == 0U) ) {
-                load_failed = 1U;
-                break;
-            }
-        }
-        if ( load_failed != 0U ) {
+        if ( load_failed ) {
             latched |= REG_MAP_FAULT_PARAM_LOAD;
         }
     }
@@ -92,7 +104,7 @@ static void load_all(modbus_ao_t* me)
     me->config.cfg_ok_mask = 0U;
     me->config.cal_ok_mask = 0U;
     for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
-        uint8_t bit = (uint8_t)(1U << ch);
+        uint8_t bit = channel_bit(ch);
 
         if ( param_store_load_cfg(ch, &me->config.cfg[ch]) ) {
             me->config.cfg_ok_mask |= bit;
@@ -139,78 +151,113 @@ uint16_t modbus_ao_cal_unlock_word(uint8_t step)
 #endif
 
 /*----------------------------------------------------------------------------*/
-/* 数据空间回调                                                               */
+/* 保持寄存器写事务                                                           */
 /*----------------------------------------------------------------------------*/
 
-static modbus_slave_exception_t coils(void* ctx,
-                                      uint16_t start,
-                                      uint16_t count,
-                                      uint8_t* buffer,
-                                      modbus_slave_register_mode_t mode)
+/** @brief 写入从站地址基址寄存器（保持寄存器 80）。 */
+static modbus_slave_exception_t write_dev(modbus_ao_t* me,
+                                          const uint8_t* buffer)
 {
-    (void)ctx;
-    (void)buffer;
-    (void)mode;
+    uint16_t addr_base = modbus_slave_get_u16(buffer);
+    param_store_commit_t st;
 
-    /* 本产品无线圈：该数据空间本身未映射。 */
-    return reg_map_check(REG_SPACE_COIL, start, count, NULL);
-}
-
-static modbus_slave_exception_t discrete(void* ctx,
-                                         uint16_t start,
-                                         uint16_t count,
-                                         uint8_t* buffer,
-                                         modbus_slave_register_mode_t mode)
-{
-    (void)ctx;
-    (void)buffer;
-    (void)mode;
-
-    return reg_map_check(REG_SPACE_DISCRETE, start, count, NULL);
-}
-
-static modbus_slave_exception_t input(void* ctx,
-                                      uint16_t start,
-                                      uint16_t count,
-                                      uint8_t* buffer,
-                                      modbus_slave_register_mode_t mode)
-{
-    modbus_ao_t* me = (modbus_ao_t*)ctx;
-    modbus_slave_exception_t ex;
-    uint16_t n;
-
-    if ( mode != MODBUS_SLAVE_REG_READ ) {
-        return MODBUS_SLAVE_EX_ILLEGAL_FUNCTION;
-    }
-    ex = reg_map_input_read_check(start, count);
-    if ( ex != MODBUS_SLAVE_EX_NONE ) {
-        return ex;
+    /* 寄存器 80 与 KV 只保存基址；注入的拨码码在 address() 合成线上地址。 */
+    if ( !config_addr_valid(addr_base) ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
     }
 
-    if ( start < REG_MAP_INPUT_LEN ) {
-        n = count;
-        if ( n > (uint16_t)(REG_MAP_INPUT_LEN - start) ) {
-            n = (uint16_t)(REG_MAP_INPUT_LEN - start);
+    st = param_store_save_addr(addr_base, me->config.addr, me->config.addr_ok != 0U);
+    if ( st == PARAM_STORE_COMMIT_ERR ) {
+        return store_failure(me);
+    }
+    if ( st == PARAM_STORE_COMMIT_OK ) {
+        me->config.addr         = addr_base;
+        me->config.addr_ok      = 1U;
+        me->store.commit_failed = 0U;
+    }
+    /* PARAM_STORE_COMMIT_NO_CHANGE：有效镜像已持有请求的值。 */
+    return MODBUS_SLAVE_EX_NONE;
+}
+
+/** @brief 写入工厂校准解锁控制寄存器（保持寄存器 81）。 */
+static modbus_slave_exception_t write_unlock(modbus_ao_t* me,
+                                             const uint8_t* buffer)
+{
+    uint16_t word = modbus_slave_get_u16(buffer);
+
+    if ( me->cal_unlocked == 0U ) {
+        if ( word == unlock_words[0] ) {
+            me->unlock_step = 1U;
+        } else if ( (word == unlock_words[1]) && (me->unlock_step == 1U) ) {
+            me->cal_unlocked = 1U;
+            me->unlock_step  = 0U;
+        } else {
+            me->unlock_step = 0U;
         }
-        reg_map_input_encode(me->telemetry.value, me->telemetry.status,
-                             me->telemetry.cjc_temp, fault_word(me),
-                             start, n, buffer);
-        if ( n < count ) {
-            reg_map_frontend_encode(me->telemetry.frontend, (uint16_t)(start + n),
-                                    (uint16_t)(count - n), &buffer[2U * n]);
-        }
-    } else {
-        reg_map_frontend_encode(me->telemetry.frontend, start, count, buffer);
     }
     return MODBUS_SLAVE_EX_NONE;
 }
 
-/** @brief 判断相对区间是否完整落在单个通道块内；调用前已由
- * reg_map_check() 校验范围与 count>=1。 */
-static bool range_in_one_channel(uint16_t rel, uint16_t count, uint16_t stride)
+/** @brief 写入单通道工厂校准块子区间：合并、校验、固化，仅更新维护镜像。 */
+static modbus_slave_exception_t write_cal(modbus_ao_t* me,
+                                          uint8_t ch,
+                                          uint16_t offset,
+                                          uint16_t count,
+                                          const uint8_t* buffer)
 {
-    return ((uint32_t)rel / (uint32_t)stride)
-           == (((uint32_t)rel + (uint32_t)count - 1U) / (uint32_t)stride);
+    ch_cal_t cand;
+    param_store_commit_t st;
+
+    reg_map_cal_merge(&me->config.cal[ch], offset, buffer, count, &cand);
+    if ( !ch_cal_validate(&cand) ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
+    }
+
+    st = param_store_save_cal(ch, &cand, &me->config.cal[ch],
+                              (me->config.cal_ok_mask & channel_bit(ch)) != 0U);
+    if ( st == PARAM_STORE_COMMIT_ERR ) {
+        return store_failure(me);
+    }
+    me->store.commit_failed = 0U;
+    if ( st == PARAM_STORE_COMMIT_OK ) {
+        me->config.cal[ch] = cand;
+        me->config.cal_ok_mask |= channel_bit(ch);
+    }
+    return MODBUS_SLAVE_EX_NONE;
+}
+
+/** @brief 写入单通道配置块子区间：合并、校验、固化，再更新镜像并发布配置。 */
+static modbus_slave_exception_t write_cfg(modbus_ao_t* me,
+                                          uint8_t ch,
+                                          uint16_t offset,
+                                          uint16_t count,
+                                          const uint8_t* buffer)
+{
+    uint8_t bit = channel_bit(ch);
+    ch_config_t cand;
+    param_store_commit_t st;
+
+    reg_map_ch_merge(&me->config.cfg[ch], offset, buffer, count, &cand);
+    if ( !config_validate(&cand) ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
+    }
+
+    st = param_store_save_cfg(ch, &cand, &me->config.cfg[ch],
+                              (me->config.cfg_ok_mask & bit) != 0U);
+    if ( st == PARAM_STORE_COMMIT_ERR ) {
+        return store_failure(me);
+    }
+    if ( st == PARAM_STORE_COMMIT_OK ) {
+        me->config.cfg[ch] = cand;
+        me->config.cfg_ok_mask |= bit;
+        me->store.commit_failed = 0U;
+        me->config.applied_mask &= (uint8_t)~bit;
+        publish_cfg(me, ch, &cand);
+    } else if ( (me->config.applied_mask & bit) == 0U ) {
+        /* 已持久化，但通道尚未接受：同值重写即重试触发。 */
+        publish_cfg(me, ch, &cand);
+    }
+    return MODBUS_SLAVE_EX_NONE;
 }
 
 /**
@@ -222,124 +269,86 @@ static bool range_in_one_channel(uint16_t rel, uint16_t count, uint16_t stride)
  */
 static modbus_slave_exception_t holding_write(modbus_ao_t* me,
                                               uint16_t start,
-                                              const reg_span_t* span,
                                               uint16_t count,
                                               const uint8_t* buffer)
 {
-    param_store_commit_t st;
+    reg_map_write_t target;
+    modbus_slave_exception_t ex;
 
-    if ( span->kind == REG_SPAN_DEV ) {
-        uint16_t addr_base = reg_map_dev_decode(buffer);
-
-        /* 寄存器 80 与 KV 只保存基址；注入的拨码码在 address() 合成线上地址。 */
-        if ( !config_addr_valid(addr_base) ) {
-            return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
-        }
-
-        st = param_store_save_addr(addr_base, me->config.addr, me->config.addr_ok != 0U);
-        if ( st == PARAM_STORE_COMMIT_ERR ) {
-            me->store.commit_failed = 1U;
-            return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
-        }
-        if ( st == PARAM_STORE_COMMIT_OK ) {
-            me->config.addr         = addr_base;
-            me->config.addr_ok      = 1U;
-            me->store.commit_failed = 0U;
-        }
-        /* PARAM_STORE_COMMIT_NO_CHANGE：有效镜像已持有请求的值。 */
-        return MODBUS_SLAVE_EX_NONE;
+    ex = reg_map_holding_write_locate(start, count, me->cal_unlocked != 0U, &target);
+    if ( ex != MODBUS_SLAVE_EX_NONE ) {
+        return ex;
     }
 
-    if ( span->kind == REG_SPAN_UNLOCK ) {
-        uint16_t word = reg_map_dev_decode(buffer);
-        if ( me->cal_unlocked == 0U ) {
-            if ( word == unlock_words[0] ) {
-                me->unlock_step = 1U;
-            } else if ( (word == unlock_words[1]) && (me->unlock_step == 1U) ) {
-                me->cal_unlocked = 1U;
-                me->unlock_step  = 0U;
-            } else {
-                me->unlock_step = 0U;
-            }
-        }
-        return MODBUS_SLAVE_EX_NONE;
-    }
-
-    if ( span->kind == REG_SPAN_CH_CAL ) {
-        uint16_t rel;
-        uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
-        ch_cal_t cand;
-        uint8_t ch;
-        uint16_t off;
-
-        rel = (uint16_t)(start - REG_MAP_CAL_BASE);
-        if ( !range_in_one_channel(rel, count, (uint16_t)REG_MAP_CH_CAL_LEN) ) {
+    switch ( target.kind ) {
+        case REG_MAP_WRITE_DEV:
+            return write_dev(me, buffer);
+        case REG_MAP_WRITE_UNLOCK:
+            return write_unlock(me, buffer);
+        case REG_MAP_WRITE_CH_CFG:
+            return write_cfg(me, target.channel, target.offset, count, buffer);
+        case REG_MAP_WRITE_CH_CAL:
+            return write_cal(me, target.channel, target.offset, count, buffer);
+        default:
             return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
-        }
-        ch   = (uint8_t)(rel / REG_MAP_CH_CAL_LEN);
-        off  = (uint16_t)(rel % REG_MAP_CH_CAL_LEN);
-        cand = me->config.cal[ch];
-        reg_map_cal_encode(&cand, block);
-        memcpy(&block[2U * off], buffer, 2U * count);
-        reg_map_cal_decode(block, &cand);
-        if ( !ch_cal_validate(&cand) ) {
-            return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
-        }
-
-        st = param_store_save_cal(ch, &cand, &me->config.cal[ch],
-                                  (me->config.cal_ok_mask & (uint8_t)(1U << ch)) != 0U);
-        if ( st == PARAM_STORE_COMMIT_ERR ) {
-            me->store.commit_failed = 1U;
-            return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
-        }
-        me->store.commit_failed = 0U;
-        if ( st == PARAM_STORE_COMMIT_OK ) {
-            me->config.cal[ch] = cand;
-            me->config.cal_ok_mask |= (uint8_t)(1U << ch);
-        }
-        return MODBUS_SLAVE_EX_NONE;
     }
+}
 
+/*----------------------------------------------------------------------------*/
+/* 数据空间回调                                                               */
+/*----------------------------------------------------------------------------*/
+
+static modbus_slave_exception_t coils(void* ctx,
+                                      uint16_t start,
+                                      uint16_t count,
+                                      uint8_t* buffer,
+                                      modbus_slave_register_mode_t mode)
+{
+    (void)ctx;
+    (void)start;
+    (void)count;
+    (void)buffer;
+    (void)mode;
+
+    /* 本产品无线圈：该数据空间本身未映射。 */
+    return MODBUS_SLAVE_EX_ILLEGAL_FUNCTION;
+}
+
+static modbus_slave_exception_t discrete(void* ctx,
+                                         uint16_t start,
+                                         uint16_t count,
+                                         uint8_t* buffer,
+                                         modbus_slave_register_mode_t mode)
+{
+    (void)ctx;
+    (void)start;
+    (void)count;
+    (void)buffer;
+    (void)mode;
+
+    return MODBUS_SLAVE_EX_ILLEGAL_FUNCTION;
+}
+
+static modbus_slave_exception_t input(void* ctx,
+                                      uint16_t start,
+                                      uint16_t count,
+                                      uint8_t* buffer,
+                                      modbus_slave_register_mode_t mode)
+{
+    modbus_ao_t* me = (modbus_ao_t*)ctx;
+
+    if ( mode != MODBUS_SLAVE_REG_READ ) {
+        return MODBUS_SLAVE_EX_ILLEGAL_FUNCTION;
+    }
     {
-        uint16_t rel;
-        uint8_t ch;
-        uint16_t off;
-        uint8_t bit;
-        uint8_t block[REG_MAP_CH_CFG_LEN * 2U];
-        ch_config_t cand;
-
-        rel = start;
-        if ( !range_in_one_channel(rel, count, (uint16_t)REG_MAP_CH_CFG_LEN) ) {
-            return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
-        }
-        ch  = (uint8_t)(rel / REG_MAP_CH_CFG_LEN);
-        off = (uint16_t)(rel % REG_MAP_CH_CFG_LEN);
-        bit = (uint8_t)(1U << ch);
-        /* 读-改-写：任何单寄存器写入都能正确落位。 */
-        reg_map_ch_encode(&me->config.cfg[ch], block);
-        memcpy(&block[2U * off], buffer, 2U * count);
-        reg_map_ch_decode(block, &cand);
-        if ( !config_validate(&cand) ) {
-            return MODBUS_SLAVE_EX_ILLEGAL_DATA_VALUE;
-        }
-
-        st = param_store_save_cfg(ch, &cand, &me->config.cfg[ch],
-                                  (me->config.cfg_ok_mask & (uint8_t)(1U << ch)) != 0U);
-        if ( st == PARAM_STORE_COMMIT_ERR ) {
-            me->store.commit_failed = 1U;
-            return MODBUS_SLAVE_EX_SLAVE_DEVICE_FAILURE;
-        }
-        if ( st == PARAM_STORE_COMMIT_OK ) {
-            me->config.cfg[ch] = cand;
-            me->config.cfg_ok_mask |= bit;
-            me->store.commit_failed = 0U;
-            me->config.applied_mask &= (uint8_t)~bit;
-            publish_cfg(me, ch, &cand);
-        } else if ( (me->config.applied_mask & bit) == 0U ) {
-            /* 已持久化，但通道尚未接受：同值重写即重试触发。 */
-            publish_cfg(me, ch, &cand);
-        }
-        return MODBUS_SLAVE_EX_NONE;
+        reg_map_input_view_t view = {
+            me->telemetry.value,
+            me->telemetry.frontend,
+            me->telemetry.status,
+            me->telemetry.cjc_temp,
+            fault_word(me),
+        };
+        return reg_map_input_read(&view, start, count, buffer);
     }
 }
 
@@ -349,73 +358,20 @@ static modbus_slave_exception_t holding(void* ctx,
                                         uint8_t* buffer,
                                         modbus_slave_register_mode_t mode)
 {
-    modbus_ao_t* me        = (modbus_ao_t*)ctx;
-    const reg_span_t* span = NULL;
-    modbus_slave_exception_t ex;
+    modbus_ao_t* me = (modbus_ao_t*)ctx;
 
     /* 锁定只保护写入；保持寄存器读取可跨配置、设备、解锁与校准区。 */
     if ( mode == MODBUS_SLAVE_REG_WRITE ) {
-        if ( (me->cal_unlocked == 0U)
-             && reg_map_cal_touches(REG_SPACE_HOLDING, start, count) ) {
-            return MODBUS_SLAVE_EX_ILLEGAL_DATA_ADDRESS;
-        }
-        ex = reg_map_check(REG_SPACE_HOLDING, start, count, &span);
-        if ( ex != MODBUS_SLAVE_EX_NONE ) {
-            return ex;
-        }
-        return holding_write(me, start, span, count, buffer);
+        return holding_write(me, start, count, buffer);
+    } else {
+        reg_map_holding_view_t view = {
+            me->config.cfg,
+            me->config.cal,
+            me->config.addr,
+            me->cal_unlocked,
+        };
+        return reg_map_holding_read(&view, start, count, buffer);
     }
-
-    ex = reg_map_holding_read_check(start, count);
-    if ( ex != MODBUS_SLAVE_EX_NONE ) {
-        return ex;
-    }
-
-    {
-        uint16_t pos = 0U;
-
-        while ( pos < count ) {
-            uint16_t addr = (uint16_t)(start + pos);
-            uint16_t left = (uint16_t)(count - pos);
-            uint16_t n;
-            const uint8_t* src;
-            uint8_t block[REG_MAP_CH_CAL_LEN * 2U];
-
-            if ( addr < REG_MAP_DEV_BASE ) {
-                uint8_t ch  = (uint8_t)(addr / REG_MAP_CH_CFG_LEN);
-                uint16_t in = (uint16_t)(addr % REG_MAP_CH_CFG_LEN);
-
-                n = (uint16_t)(REG_MAP_CH_CFG_LEN - in);
-                if ( n > left ) {
-                    n = left;
-                }
-                reg_map_ch_encode(&me->config.cfg[ch], block);
-                src = &block[2U * in];
-            } else if ( addr == REG_MAP_DEV_BASE ) {
-                reg_map_dev_encode(me->config.addr, block);
-                n   = 1U;
-                src = block;
-            } else if ( addr == REG_MAP_UNLOCK_BASE ) {
-                reg_map_dev_encode(me->cal_unlocked, block);
-                n   = 1U;
-                src = block;
-            } else {
-                uint16_t rel = (uint16_t)(addr - REG_MAP_CAL_BASE);
-                uint8_t ch   = (uint8_t)(rel / REG_MAP_CH_CAL_LEN);
-                uint16_t in  = (uint16_t)(rel % REG_MAP_CH_CAL_LEN);
-
-                n = (uint16_t)(REG_MAP_CH_CAL_LEN - in);
-                if ( n > left ) {
-                    n = left;
-                }
-                reg_map_cal_encode(&me->config.cal[ch], block);
-                src = &block[2U * in];
-            }
-            memcpy(&buffer[2U * pos], src, 2U * n);
-            pos = (uint16_t)(pos + n);
-        }
-    }
-    return MODBUS_SLAVE_EX_NONE;
 }
 
 /**
@@ -568,7 +524,7 @@ void modbus_ao_ctor(modbus_ao_t* me,
         ch_cal_identity(&me->active_cal[ch]);
         me->telemetry.value[ch]    = float_quiet_nan();
         me->telemetry.frontend[ch] = float_quiet_nan();
-        me->telemetry.status[ch]   = (uint16_t)CH_STATUS_UNCONFIGURED;
+        me->telemetry.status[ch]   = CH_STATUS_UNCONFIGURED;
     }
 
     /* 参数数据库在此打开，加载在初始转换中执行；
@@ -621,7 +577,7 @@ static QState modbus_ao_initial(modbus_ao_t* const me, void const* const par)
 
     load_all(me);
     for ( ch = 0U; ch < BOARD_CHANNEL_COUNT; ++ch ) {
-        if ( (me->config.cfg_ok_mask & (uint8_t)(1U << ch)) != 0U ) {
+        if ( (me->config.cfg_ok_mask & channel_bit(ch)) != 0U ) {
             publish_cfg(me, ch, &me->config.cfg[ch]);
         }
     }
@@ -674,9 +630,9 @@ static QState modbus_ao_serving(modbus_ao_t* const me, QEvt const* const e)
 
             if ( evt->ch < BOARD_CHANNEL_COUNT ) {
                 if ( evt->applied != 0U ) {
-                    me->config.applied_mask |= (uint8_t)(1U << evt->ch);
+                    me->config.applied_mask |= channel_bit(evt->ch);
                 } else {
-                    me->config.applied_mask &= (uint8_t)~(1U << evt->ch);
+                    me->config.applied_mask &= (uint8_t)~channel_bit(evt->ch);
                 }
             }
             status = Q_HANDLED();
