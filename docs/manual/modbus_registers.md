@@ -136,7 +136,8 @@ CHn（n=1..8）的校准基址 = `82 + 16*(n-1)`，每通道 16 个寄存器，�
 k 必须有限且位于 0.5..2.0；b 必须有限并满足上表限幅。全部浮点均为 float32，高字在前。
 非法系数整帧返回异常 03，不修改镜像或 Flash。
 
-转换链为：ADC 码 → 现有中值-3+EMA 滤波 → 未校准前端物理量 M → `M' = M*k + b` →
+转换链为：ADC 码 → 现有中值+EMA 滤波（中值窗口 `CHANNEL_FILTER_WINDOW`，默认 3）
+→ 未校准前端物理量 M → `M' = M*k + b` →
 传感器/量程换算 → 现有用户 gain/offset 工程值。板级 `analog_input_convert()` 完成前半段并返回
 工程量，`context.gain/offset` 承载工厂 k/b，恒等值为 1/0；用户 gain/offset 由 AO 在接口返回后
 施加。M 的单位随输入类型变化：TC 为不含冷端补偿的 mV，PT100 为 ohm，4-20 mA 为 mA，0-10 V 为 V。

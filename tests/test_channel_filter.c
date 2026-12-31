@@ -6,8 +6,8 @@
  * run_host_tests.ps1 以 -DCHANNEL_FILTER_ENABLE=0 编译的
  * test_channel_filter_disabled 验证直通行为（两变体日志前缀不同，
  * 输出可区分）。对照实现用 double 复算
- * 同一定义的递推（中值-3 + 一阶 EMA），毛刺/阶跃/边界另有解析锚点，
- * 不与被测实现共享代码。
+ * 同一定义的递推（中值窗口 CHANNEL_FILTER_WINDOW（默认 3）+ 一阶 EMA），
+ * 毛刺/阶跃/边界另有解析锚点，不与被测实现共享代码。
  */
 
 #include <math.h>
@@ -59,34 +59,33 @@ static int32_t next_small(void)
 /* double 对照实现（同一递推定义，无取整）                                    */
 /*----------------------------------------------------------------------------*/
 
-static double ref_window[3];
+static double ref_window[CHANNEL_FILTER_WINDOW];
 static double ref_ema;
 static double ref_alpha;
 static uint8_t ref_count;
 
-/** @brief 对照实现的中值-3（排序法）。 */
-static double median3d(double a,
-                       double b,
-                       double c)
+/** @brief 对照实现的通用中值（拷贝后插入排序）。 */
+static double mediand(const double* values)
 {
-    double t;
+    double sorted[CHANNEL_FILTER_WINDOW];
+    double key;
+    uint16_t i;
+    uint16_t j;
+    const uint16_t window_len = (uint16_t)CHANNEL_FILTER_WINDOW;
 
-    if ( a > b ) {
-        t = a;
-        a = b;
-        b = t;
+    for ( i = 0U; i < window_len; ++i ) {
+        sorted[i] = values[i];
     }
-    if ( b > c ) {
-        t = b;
-        b = c;
-        c = t;
+    for ( i = 1U; i < window_len; ++i ) {
+        key = sorted[i];
+        j   = i;
+        while ( (j > 0U) && (sorted[j - 1U] > key) ) {
+            sorted[j] = sorted[j - 1U];
+            --j;
+        }
+        sorted[j] = key;
     }
-    if ( a > b ) {
-        t = a;
-        a = b;
-        b = t;
-    }
-    return b;
+    return sorted[CHANNEL_FILTER_WINDOW / 2U];
 }
 
 /** @brief 对照实现复位（α 由调用方给定）。 */
@@ -101,19 +100,22 @@ static void ref_init(double alpha)
 static double ref_push(double x)
 {
     double med;
+    uint16_t i;
+    const uint16_t window_len = (uint16_t)CHANNEL_FILTER_WINDOW;
 
     if ( ref_count == 0U ) {
-        ref_window[0] = x;
-        ref_window[1] = x;
-        ref_window[2] = x;
-        ref_count     = 1U;
-        ref_ema       = x;
+        for ( i = 0U; i < window_len; ++i ) {
+            ref_window[i] = x;
+        }
+        ref_count = 1U;
+        ref_ema   = x;
         return x;
     }
-    ref_window[0] = ref_window[1];
-    ref_window[1] = ref_window[2];
-    ref_window[2] = x;
-    med           = median3d(ref_window[0], ref_window[1], ref_window[2]);
+    for ( i = 0U; i < (uint16_t)(window_len - 1U); ++i ) {
+        ref_window[i] = ref_window[i + 1U];
+    }
+    ref_window[window_len - 1U] = x;
+    med                         = mediand(ref_window);
     ref_ema += ref_alpha * (med - ref_ema);
     return ref_ema;
 }
@@ -131,7 +133,7 @@ static void test_spike_rejected(void)
     channel_filter_init(&f, 10000U);              /* 10 Hz：α = 1/3 */
     CHECK(channel_filter_push(&f, 1000) == 1000); /* 预填，无暖机跳变 */
     CHECK(f.count == CHANNEL_FILTER_WINDOW);
-    for ( i = 0U; i < 3U; ++i ) {
+    for ( i = 0U; i < (uint16_t)CHANNEL_FILTER_WINDOW; ++i ) {
         CHECK(channel_filter_push(&f, 1000) == 1000);
     }
 
@@ -161,8 +163,9 @@ static void test_alpha_bounds(void)
 /**
  * @brief 阶跃响应落定样本数对照 τ = 0.2 s 解析值（多速率档）。
  *
- * 中值级使阶跃延后 1 拍到达 EMA；第 k 个 EMA 阶跃拍残差 = (1-α)^k，
- * 95 % 落定拍数 = ceil(ln 0.05 / ln(1-α))，总落定样本数 = 该值 + 1。
+ * 中值级使阶跃延后 (CHANNEL_FILTER_WINDOW-1)/2 拍到达 EMA；第 k 个 EMA 阶跃拍
+ * 残差 = (1-α)^k，95 % 落定拍数 = ceil(ln 0.05 / ln(1-α))，总落定样本数 =
+ * 该值 + (CHANNEL_FILTER_WINDOW-1)/2（窗口 3 时 + 1）。
  * τR ≫ 1 时折算时间 ≈ 3τ = 0.6 s；低速档离散修正显著（已知接受项）。
  */
 static void test_step_settle(void)
@@ -175,7 +178,8 @@ static void test_step_settle(void)
         uint32_t rate  = rates[r];
         double rate_hz = (double)rate / 1000.0;
         double alpha   = 1.0 / (1.0 + (0.2 * rate_hz));
-        double expect  = ceil(log(0.05) / log(1.0 - alpha)) + 1.0;
+        double expect  = ceil(log(0.05) / log(1.0 - alpha))
+                         + (double)((CHANNEL_FILTER_WINDOW - 1U) / 2U);
         uint32_t n     = 0U;
         int32_t out    = 0;
 
@@ -327,11 +331,12 @@ static void test_affine_commutativity(void)
 static void test_pass_through(void)
 {
     channel_filter_t f;
+    uint16_t i;
 
     /* 哨兵值：no-op 的 init/reset 不得改动任何字段。 */
-    f.window[0] = 1;
-    f.window[1] = 2;
-    f.window[2] = 3;
+    for ( i = 0U; i < (uint16_t)CHANNEL_FILTER_WINDOW; ++i ) {
+        f.window[i] = (int32_t)(i + 1U);
+    }
     f.count     = 7U;
     f.ema_state = 9.0f;
     f.alpha     = 0.5f;

@@ -101,7 +101,8 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 - 满载板：10 个活动对象，每个已焊接位置一个 AoChannel，优先级 2..9，
   AoColdJunction 10，AoModbus 11，外加纯模块 `reg_map`（读取编码、写定位与候选合并）、
   `channel_rules`（`app/channel_rules.*`，配置校验+归一化、从站基址校验与工厂系数恒等/限幅/32 B `ch_cal_t`）、
-  `channel_filter`（码值中值-3+EMA 滤波，编译期参数单一出处
+  `channel_filter`（码值中值+EMA 滤波，中值窗口由 `CHANNEL_FILTER_WINDOW` 编译期配置
+  （默认 3、必须为正奇数，否则 `#error`），参数单一出处
   `channel_filter.h`；`do_sample()` 内先滤码值，`analog_input_convert()` 经 `ops->convert`
   完成 raw→M→工厂 k/b→工程量，`context.gain/offset` 承载工厂 k/b，恒等 1/0。AO 随后施加
   用户 cfg.gain/cfg.offset 并检查有限，M 由纯 `analog_input_convert_frontend()` 单独计算；
