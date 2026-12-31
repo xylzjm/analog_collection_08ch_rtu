@@ -1,5 +1,7 @@
 #include "board.h"
 
+#include <stddef.h>
+
 #include "qpc.h"
 
 #include "at32f421_wk_config.h"
@@ -114,7 +116,7 @@ void SysTick_Handler(void)
     ++systick_ctr;
 
     /* 供 QP 时间事件使用的 1 ms 时钟节拍（rate 0）。 */
-    QTIMEEVT_TICK_X(0U, (void*)0);
+    QTIMEEVT_TICK_X(0U, NULL);
 
     /* Cortex-M4 勘误 838869 的规避措施：ISR 退出前执行 DSB。 */
     QV_ARM_ERRATUM_838869();

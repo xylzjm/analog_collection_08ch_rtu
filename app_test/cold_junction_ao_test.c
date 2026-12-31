@@ -5,6 +5,8 @@
 
 #include "app_test.h"
 
+#include <stddef.h>
+
 #include "SEGGER_RTT.h"
 
 #include "app_test_trace.h"
@@ -69,7 +71,7 @@ static void tick_exec(char* tok[], uint8_t argc)
         return;
     }
     for ( i = 0U; i < count; ++i ) {
-        QACTIVE_POST(Q_ACTIVE_UPCAST(&cjc), &tickEvt, (void*)0);
+        QACTIVE_POST(Q_ACTIVE_UPCAST(&cjc), &tickEvt, NULL);
     }
     (void)SEGGER_RTT_printf(0U, "posted %u TICK_SIG\r\n", (unsigned)count);
 }
@@ -149,7 +151,7 @@ void cold_junction_ao_test_enter(void)
                            cold_junction_ao_state_name, "unknown");
     QActive_start(&cjc.super, Q_PRIO(APP_PRIO_CJC, 0U),
                   cjc_queue, COLD_JUNCTION_AO_QUEUE_LEN,
-                  (void*)0, 0U, (void*)0);
+                  NULL, 0U, NULL);
     started = 1U;
     (void)SEGGER_RTT_printf(0U,
                             "cold_junction_ao_test: AoColdJunction started\r\n");

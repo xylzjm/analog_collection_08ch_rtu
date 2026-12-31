@@ -6,6 +6,8 @@
  * AoTestMenu，原生 QF_run()/QV 内核调度；被测 AO 由菜单上下文按需启停。
  */
 
+#include <stddef.h>
+
 #include "SEGGER_RTT.h"
 #include "board.h"
 #include "elog.h"
@@ -66,7 +68,7 @@ int main(void)
     QActive_start(Q_ACTIVE_UPCAST(&menu),
                   Q_PRIO(APP_TEST_MENU_PRIO, 0U),
                   menu_queue, APP_TEST_MENU_QUEUE_LEN,
-                  (void*)0, 0U, (void*)0);
+                  NULL, 0U, NULL);
 
     (void)SEGGER_RTT_printf(
         0U, "app_test (application AO tests) - type help\r\n");

@@ -420,21 +420,21 @@ static void on_frame(void* ctx)
 {
     modbus_ao_t* me = (modbus_ao_t*)ctx;
 
-    QACTIVE_POST(Q_ACTIVE_UPCAST(me), &frameEvt, (void*)0);
+    QACTIVE_POST(Q_ACTIVE_UPCAST(me), &frameEvt, NULL);
 }
 
 static void on_sent(void* ctx)
 {
     modbus_ao_t* me = (modbus_ao_t*)ctx;
 
-    QACTIVE_POST(Q_ACTIVE_UPCAST(me), &txDoneEvt, (void*)0);
+    QACTIVE_POST(Q_ACTIVE_UPCAST(me), &txDoneEvt, NULL);
 }
 
 static void on_timeout(void* ctx)
 {
     modbus_ao_t* me = (modbus_ao_t*)ctx;
 
-    QACTIVE_POST(Q_ACTIVE_UPCAST(me), &txTimeoutEvt, (void*)0);
+    QACTIVE_POST(Q_ACTIVE_UPCAST(me), &txTimeoutEvt, NULL);
 }
 
 /*----------------------------------------------------------------------------*/

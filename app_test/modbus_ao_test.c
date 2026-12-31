@@ -699,11 +699,11 @@ static void event_exec(char* tok[], uint8_t argc)
             return;
         }
         if ( app_test_str_eq(tok[0], "frame") != 0U ) {
-            QACTIVE_POST(Q_ACTIVE_UPCAST(&modbus), &frameEvt, (void*)0);
+            QACTIVE_POST(Q_ACTIVE_UPCAST(&modbus), &frameEvt, NULL);
         } else if ( app_test_str_eq(tok[0], "txdone") != 0U ) {
-            QACTIVE_POST(Q_ACTIVE_UPCAST(&modbus), &txDoneEvt, (void*)0);
+            QACTIVE_POST(Q_ACTIVE_UPCAST(&modbus), &txDoneEvt, NULL);
         } else {
-            QACTIVE_POST(Q_ACTIVE_UPCAST(&modbus), &txTimeoutEvt, (void*)0);
+            QACTIVE_POST(Q_ACTIVE_UPCAST(&modbus), &txTimeoutEvt, NULL);
         }
         return;
     }
@@ -727,7 +727,7 @@ static void event_exec(char* tok[], uint8_t argc)
         evt->frontend = frontend;
         evt->status   = (uint16_t)value;
         /* 保留原始故障载荷注入；生产 AoChannel 负责非 OK 规范 NaN。 */
-        QACTIVE_PUBLISH(&evt->super, (void*)0);
+        QACTIVE_PUBLISH(&evt->super, NULL);
         return;
     }
     if ( app_test_str_eq(tok[0], "cjc") != 0U ) {
@@ -741,7 +741,7 @@ static void event_exec(char* tok[], uint8_t argc)
         evt         = Q_NEW(cjc_evt_t, CJC_SIG);
         evt->temp_c = temp;
         evt->valid  = (uint8_t)valid;
-        QACTIVE_PUBLISH(&evt->super, (void*)0);
+        QACTIVE_PUBLISH(&evt->super, NULL);
         return;
     }
     if ( app_test_str_eq(tok[0], "applied") != 0U ) {
@@ -757,7 +757,7 @@ static void event_exec(char* tok[], uint8_t argc)
         evt          = Q_NEW(cfg_applied_evt_t, CFG_APPLIED_SIG);
         evt->ch      = (uint8_t)ch;
         evt->applied = (uint8_t)applied;
-        QACTIVE_PUBLISH(&evt->super, (void*)0);
+        QACTIVE_PUBLISH(&evt->super, NULL);
         return;
     }
     app_test_unknown_print(tok[0]);
@@ -943,7 +943,7 @@ void modbus_ao_test_enter(void)
     app_test_trace_install(&modbus.super, &hook, "modbus", NULL, "serving");
     QActive_start(&modbus.super, Q_PRIO(APP_PRIO_MODBUS, 0U),
                   modbus_queue, MODBUS_AO_QUEUE_LEN,
-                  (void*)0, 0U, (void*)0);
+                  NULL, 0U, NULL);
     started = 1U;
     (void)SEGGER_RTT_printf(
         0U,

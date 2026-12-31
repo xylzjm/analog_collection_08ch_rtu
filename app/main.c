@@ -86,9 +86,7 @@ int main(void)
     modbus_ao_ctor(&modbus, modbus_slave_board_get(), modbus_slave_board_config(), dip_code);
 
     for ( i = 0U; i < BOARD_CHANNEL_COUNT; ++i ) {
-        channel_ao_ctor(&channels[i],
-                        (uint8_t)i,
-                        analog_input_board_get((uint8_t)i));
+        channel_ao_ctor(&channels[i], i, analog_input_board_get(i));
     }
     cold_junction_ao_ctor(&cold_junction, tmp75_board_get_device());
 
@@ -102,21 +100,21 @@ int main(void)
         QActive_start(Q_ACTIVE_UPCAST(&channels[i]),
                       Q_PRIO((uint8_t)(APP_PRIO_CH_FIRST + i), 0U),
                       ch_queue[i], CHANNEL_AO_QUEUE_LEN,
-                      (void*)0, 0U,
-                      (void*)0);
+                      NULL, 0U,
+                      NULL);
     }
 
     QActive_start(Q_ACTIVE_UPCAST(&modbus),
                   Q_PRIO(APP_PRIO_MODBUS, 0U),
                   modbus_queue, MODBUS_AO_QUEUE_LEN,
-                  (void*)0, 0U,
-                  (void*)0);
+                  NULL, 0U,
+                  NULL);
 
     QActive_start(Q_ACTIVE_UPCAST(&cold_junction),
                   Q_PRIO(APP_PRIO_CJC, 0U),
                   cjc_queue, COLD_JUNCTION_AO_QUEUE_LEN,
-                  (void*)0, 0U,
-                  (void*)0);
+                  NULL, 0U,
+                  NULL);
 
     return QF_run();
 }

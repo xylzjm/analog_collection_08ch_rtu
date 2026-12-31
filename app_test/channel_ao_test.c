@@ -5,6 +5,8 @@
 
 #include "app_test.h"
 
+#include <stddef.h>
+
 #include "SEGGER_RTT.h"
 
 #include "analog_input_board.h"
@@ -113,7 +115,7 @@ static void start_one(uint8_t n)
     QActive_start(&channels[n].super,
                   Q_PRIO((uint8_t)(APP_PRIO_CH_FIRST + n), 0U),
                   channel_queue[n], CHANNEL_AO_QUEUE_LEN,
-                  (void*)0, 0U, (void*)0);
+                  NULL, 0U, NULL);
     channel_started[n] = 1U;
     (void)SEGGER_RTT_printf(0U, "ch%u started\r\n", (unsigned)n);
 }
@@ -260,7 +262,7 @@ static void config_exec(char* tok[], uint8_t argc)
     evt->ch  = (uint8_t)ch;
     evt->cfg = cfg;
     ch_cal_identity(&evt->cal);
-    QACTIVE_PUBLISH(&evt->super, (void*)0);
+    QACTIVE_PUBLISH(&evt->super, NULL);
     (void)SEGGER_RTT_printf(0U, "inject CONFIG_SET_SIG ch%u\r\n",
                             (unsigned)ch);
 }
@@ -287,7 +289,7 @@ static void cjc_exec(char* tok[], uint8_t argc)
     evt         = Q_NEW(cjc_evt_t, CJC_SIG);
     evt->temp_c = temp;
     evt->valid  = (uint8_t)valid;
-    QACTIVE_PUBLISH(&evt->super, (void*)0);
+    QACTIVE_PUBLISH(&evt->super, NULL);
     (void)SEGGER_RTT_printf(0U, "inject CJC_SIG valid=%u\r\n",
                             (unsigned)valid);
 }
@@ -317,7 +319,7 @@ static void signal_exec(char* tok[], uint8_t argc)
     } else {
         evt = &breakEvt;
     }
-    QACTIVE_POST(Q_ACTIVE_UPCAST(&channels[ch]), evt, (void*)0);
+    QACTIVE_POST(Q_ACTIVE_UPCAST(&channels[ch]), evt, NULL);
     (void)SEGGER_RTT_printf(0U, "posted %s to ch%u\r\n", tok[0],
                             (unsigned)ch);
 }
