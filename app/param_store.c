@@ -15,13 +15,13 @@
 
 /** @brief 出厂默认通道配置：TC K 型，10 Hz。 */
 static const ch_config_t default_ch_cfg = {
-    (uint8_t)CH_TYPE_TC,   /**< type */
-    (uint8_t)CH_TC_TYPE_K, /**< tc_type */
-    2U,                    /**< rate_code：10 Hz */
-    0.0f,                  /**< linear_min（TC 不使用） */
-    0.0f,                  /**< linear_max（TC 不使用） */
-    0.0f,                  /**< offset */
-    1.0f,                  /**< gain */
+    (uint8_t)CH_TYPE_TC,     /**< type */
+    (uint8_t)CH_TC_TYPE_K,   /**< tc_type */
+    (uint16_t)CH_RATE_10_HZ, /**< rate_code：10 Hz */
+    0.0f,                    /**< linear_min（TC 不使用） */
+    0.0f,                    /**< linear_max（TC 不使用） */
+    0.0f,                    /**< offset */
+    1.0f,                    /**< gain */
 };
 
 /** @brief 出厂默认 Modbus 从站地址基址。 */
@@ -161,6 +161,30 @@ static bool param_commit(const char* key, const void* body, size_t len)
     return true;
 }
 
+/** @brief 参数类别对应的固定 KV 值长度（字节）。 */
+static size_t value_len(value_kind_t kind)
+{
+    if ( kind == VALUE_CFG ) {
+        return sizeof(ch_config_t);
+    }
+    if ( kind == VALUE_CAL ) {
+        return sizeof(ch_cal_t);
+    }
+    return sizeof(uint16_t);
+}
+
+/** @brief 按参数类别调用值校验器，允许归一化加载缓冲区。 */
+static bool validate_value(load_buffer_t* value, value_kind_t kind)
+{
+    if ( kind == VALUE_CFG ) {
+        return channel_cfg_validate(&value->cfg);
+    }
+    if ( kind == VALUE_CAL ) {
+        return channel_cal_validate(&value->cal);
+    }
+    return channel_cfg_addr_valid(value->addr);
+}
+
 /**
  * @brief 按有效镜像执行同值免写与写后回读提交。
  *
@@ -177,32 +201,16 @@ static param_store_commit_t save_value(const char* key,
                                        value_kind_t kind,
                                        bool current_ok)
 {
-    bool same = false;
     size_t len;
 
     if ( !param_db_ok ) {
         return PARAM_STORE_COMMIT_ERR;
     }
 
-    if ( kind == VALUE_CFG ) {
-        len = sizeof(ch_config_t);
-    } else if ( kind == VALUE_CAL ) {
-        len = sizeof(ch_cal_t);
-    } else {
-        len = sizeof(uint16_t);
-    }
-
-    if ( current_ok ) {
-        if ( kind == VALUE_CFG ) {
-            same = memcmp(current, body, sizeof(ch_config_t)) == 0;
-        } else if ( kind == VALUE_CAL ) {
-            same = memcmp(current, body, sizeof(ch_cal_t)) == 0;
-        } else {
-            same = *((const uint16_t*)current) == *((const uint16_t*)body);
-        }
-        if ( same ) {
-            return PARAM_STORE_COMMIT_NO_CHANGE;
-        }
+    len = value_len(kind);
+    /* 这里比较固定布局、无填充的 KV 值字节，不是通用结构体比较。 */
+    if ( current_ok && (memcmp(current, body, len) == 0) ) {
+        return PARAM_STORE_COMMIT_NO_CHANGE;
     }
 
     if ( !param_commit(key, body, len) ) {
@@ -246,16 +254,13 @@ static bool load_value(const char* key, void* out, value_kind_t kind)
     const char* size_log;
     size_t stored_len;
     size_t len;
-    bool valid;
 
+    len = value_len(kind);
     if ( kind == VALUE_CFG ) {
-        len      = sizeof(ch_config_t);
         size_log = "load size: %s (%u != %u)";
     } else if ( kind == VALUE_CAL ) {
-        len      = sizeof(ch_cal_t);
         size_log = "load size %s (%u != %u)";
     } else {
-        len      = sizeof(uint16_t);
         size_log = "load size: %s (%u != %u)";
     }
 
@@ -269,14 +274,7 @@ static bool load_value(const char* key, void* out, value_kind_t kind)
         return false;
     }
 
-    if ( kind == VALUE_CFG ) {
-        valid = channel_cfg_validate(&value.cfg);
-    } else if ( kind == VALUE_CAL ) {
-        valid = channel_cal_validate(&value.cal);
-    } else {
-        valid = channel_cfg_addr_valid(value.addr);
-    }
-    if ( !valid ) {
+    if ( !validate_value(&value, kind) ) {
         if ( kind == VALUE_ADDR ) {
             elog_warn("modbus_ao", "load range: %s (%u)", key, (unsigned)value.addr);
         } else {

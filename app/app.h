@@ -91,7 +91,8 @@ Q_ASSERT_STATIC((0U APP_RATE_LIST(APP_RATE_COUNT_ONE)) == CH_CONFIG_RATE_CODE_CO
  * @brief 单个通道的配置，无填充，无版本字段。
  *
  * 该结构体本身就是 KV 值格式（键 "cfg/chN"），也是寄存器块编码的来源，
- * 因此布局必须保持稳定。校验与归一化是同一次操作：语义相同的配置必须
+ * 因此布局必须保持稳定。无填充通过成员按自然对齐递增排列及编译器自然对齐达成，
+ * 未使用 packed/pragma pack。校验与归一化是同一次操作：语义相同的配置必须
  * 逐字节相等（param_store 的保存变化检查依赖 memcmp）。该契约由
  * channel_rules.c 中的 channel_cfg_validate() 强制：type 必须为
  * 0..CH_TYPE_MAX-1（CH_TYPE_MAX 本身无效）；
@@ -116,6 +117,7 @@ typedef struct {
 /**
  * @brief 一个通道的工厂两点校准系数，固定 32 B，无填充与版本字段。
  *
+ * 无填充通过连续 float 数组及编译器自然对齐达成，未使用 packed/pragma pack。
  * k[CH_CAL_SLOT_COUNT] 与 b[CH_CAL_SLOT_COUNT] 分别占 16 B，槽序与
  * ch_type_t 的 0..CH_TYPE_MAX-1 一致；TC 八个分型共用槽 0。
  * 对未校准前端物理量 M 执行 M' = M*k + b，再进行传感器/量程换算与用户 gain/offset。
