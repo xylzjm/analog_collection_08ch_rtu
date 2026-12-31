@@ -81,7 +81,7 @@ AoColdJunction (top, 初始 → Starting)
 ## 8. 日志点
 
 生产固件只输出 L1 结果层三条关键事件（tag `cold_junction_ao`），不输出周期心跳值或
-采样观测日志；状态机轨迹（L2）仅在 `app_test` 编译。
+采样观测日志。
 
 | 事件 | 级别 | 格式串 | 触发与防刷屏语义 |
 | --- | --- | --- | --- |
@@ -91,7 +91,5 @@ AoColdJunction (top, 初始 → Starting)
 
 ## 9. 验证要点（本 AO）
 
-板上 `app_test` 的 `cold_junction_ao_test` 上下文（TMP75 代理故障注入）覆盖心跳/失效/
-自愈全轨迹与上述三条 L1 日志，操作见 `app_test/README.md`。
-上板失效注入（断开/恢复 SDA/SCL）：≤3 s 内 invalid 心跳、TC 通道状态 6，接线恢复后下一条心跳即 valid。
+上板失效注入（断开/恢复 SDA/SCL）：≤3 s 内 invalid 心跳、TC 通道状态 6，接线恢复后下一条心跳即 valid，并核对上述三条 L1 日志。
 上板冷启动首读（环境温度 ≠ 0 °C）：首条 `CJC_SIG` 即真实值，无上电 0 °C 假值。

@@ -139,16 +139,6 @@ static const uint16_t unlock_words[2] = {
     CAL_UNLOCK_MAGIC_SECOND,
 };
 
-#ifdef APP_TEST
-uint16_t modbus_ao_cal_unlock_word(uint8_t step)
-{
-    if ( step > 1U ) {
-        return 0U;
-    }
-    return unlock_words[step];
-}
-#endif
-
 /*----------------------------------------------------------------------------*/
 /* 保持寄存器写事务                                                           */
 /*----------------------------------------------------------------------------*/

@@ -310,7 +310,7 @@ Checking/Broken 派发对应事件或 entry 时发生；Working 收到改配先�
 ## 8. 日志点
 
 生产固件只输出 L1 结果层关键事件（tag `channel_ao`），严禁采样值、滤波中间量或统计
-窗等观测类日志；状态机轨迹（L2）仅由 `app_test` 的三通钩子输出。源码现有 5 个日志
+窗等观测类日志。源码现有 5 个日志
 调用点（配置侧 2 个、故障迁移 3 个）：
 
 | 事件 | 级别 | 格式串 | 触发与防刷屏语义 |
@@ -332,26 +332,19 @@ Checking/Broken 派发对应事件或 entry 时发生；Working 收到改配先�
 
 ## 9. 验证要点
 
-`app_test` 的观察边界：
+状态观察要点（需在完整应用固件上观察）：
 
-- `channel_ao_test`（逐通道构造/启动 + L2 虚表三通轨迹）可观察状态迁移与配置/故障状态
-  命令：先检后测轨迹（`Detecting` 超状态经 INIT 进入叶子 `checking`）、Measuring
-  3 s 正常窗口（`measuring -> checking`）、断线锁存子状态 `broken`（Checking 检查
+- 先检后测轨迹（`Detecting` 超状态经 INIT 进入叶子 `checking`）、Measuring 3 s 正常
+  窗口（`measuring -> checking`）、断线锁存子状态 `broken`（Checking 检查
   OK+故障 `checking -> broken`；`BREAK_WINDOW_SIG` 1 s 重检 `broken -> checking`）、
   Checking 检查错误路径（复位 `wire` 后 `checking -> settling`，不残留旧锁存）、改配
-  竞态穷举（迟到事件全落 Unconfigured、连续改配合并为一次 configure）、改配成功
-  复位 `wire`/`fault_status`、速率档位（手动注入）、状态命令中的
-  `fault_status`/生效配置与叶子状态名（`checking`/`broken`）；`detecting` 是 Detecting
-  超状态兼容名，稳定运行态显示叶子状态名。L2 轨迹只打印状态迁移与信号名，
-  **不打印 `MEASURE_SIG.value`**，不能据此断言发布值、滤波中间量或故障 NaN。
-- `modbus_ao_test` 只启动 AoModbus：`input <ch>` 可验证镜像构造初值（`status=1` +
-  `0x7FC00000`）与手工注入 `MEASURE_SIG` 后的输入寄存器透传；`measure` 可注入 `frontend`，
-  并刻意保留 value/M 的原始故障载荷注入能力，不自动归一非 0 状态载荷。生产 AoChannel 负责
-  非 0 状态工程值与 M 的规范 NaN。`frontend <ch>` 可读取维护扩展块，本上下文不启动 AoChannel，
-  不产生真实采样故障事件。
+  竞态（迟到事件全落 Unconfigured、连续改配合并为一次 configure）、改配成功
+  复位 `wire`/`fault_status`、速率档位与生效配置。状态名由 `status_label()` 映射；
+  `detecting` 是 Detecting 超状态兼容名，稳定运行态显示叶子状态名（`checking`/
+  `broken`）。状态观察只能证明状态迁移，不能用于断言发布值、滤波中间量或故障 NaN。
 - 真实通道故障发布的测量值（状态非 0 ⇔ NaN `0x7FC00000`）与状态码，须在完整应用
   固件上注入真实断线/冷端/超量程故障后用 `mbpoll` FC04 同时读取测量值寄存器与状态
-  寄存器验证。操作命令与样例见 `app_test/README.md`。
+  寄存器验证。
 
 宿主纯逻辑测试 `tests/test_analog_input_convert.c` 覆盖未校准 M、线性映射、PT100/CVD、CJC、
 `analog_input_convert_corrected()` 的类型分派、工厂 k/b 在前端域先施加的顺序、非有限/超范围

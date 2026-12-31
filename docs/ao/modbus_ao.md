@@ -289,13 +289,11 @@ cal 行均指向 `default_ch_cal` identity 系数。提交路径的验证缓冲�
 另加本次启动 active_cal 32 B/通道；RAM 增量以编译器输出为准。
 同步校准写入 RTC 仍按既有写帧 ≤30 ms 设计口径，需目标板实测。
 
-板上 `app_test/modbus_ao_test` 保留原 `writetest`，新增 `caltest` 覆盖锁定下写校准 EX02、
-解锁步骤、81 状态、四槽写/读回与恢复、非法系数/跨 81/82、active cal 不变及成功写标志；
-`caltest` 另覆盖锁定下读校准区与前端成功、跨 79..81 / 80..83 等跨跨度读成功、
-跨通道读、FC06 单字写、未对齐写、count=2 浮点子块写、多槽写、整通道写、非法候选与
-跨通道写 EX 02；`unlock`、`cal`、`calwrite`、`frontend` 提供交互维护路径。
-`frontend` 在锁定与解锁状态都能读取。
-`caltest` 只检查成功写后标志为 0，不强制注入先前写失败或损坏 KV；
-完整“写 cal → 改配 → 未复位仍旧值 → 复位后新值”步骤见 `app_test/README.md`。
+校准写语义没有宿主覆盖（`param_store` 不链接 FlashDB），也没有板上应用层测试固件，
+需在目标板上用 Modbus 帧逐项验证：锁定下写校准 EX02、解锁步骤与 81 状态、四槽写/读回
+与恢复、非法系数/跨 81/82、active cal 不变及成功写标志、锁定下读校准区与前端成功、
+跨 79..81 / 80..83 等跨跨度读成功、跨通道读、FC06 单字写、未对齐写、count=2 浮点子块
+写、多槽写、整通道写、非法候选与跨通道写 EX 02，以及“写 cal → 改配 → 未复位仍旧值 →
+复位后新值”的复位生效步骤；`frontend` 维护扩展块在锁定与解锁状态都能读取。
 宿主 `test_reg_map`、`test_config_validate` 与 `test_channel_cal` 覆盖纯映射、边界校验与限幅，不链接 FlashDB。
 真 Flash 断电、EX 04、b2 损坏回退、复位生效和 SKU 地址仍需上板验证。

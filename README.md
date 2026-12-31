@@ -13,13 +13,12 @@ board/ports/            中间件移植层
 board/vendor_wk/        WorkBench 生成的外设初始化代码
 tests/                  宿主纯逻辑测试装置（run_host_tests.ps1 统一纳管）
 board_test/             板上驱动层测试固件（RTT 命令树六用例，手册见 board_test/README.md）
-app_test/               板上应用层逐 AO 隔离测试固件（手册见 app_test/README.md）
 ```
 
 - `app/`：组合根 `main.c`（含事件池容量）、日志初始化、共享词汇头 `app.h`（通道模型、信号、事件载荷）与应用对象：一个活动对象一对 `*_ao.h/.c` 文件（`channel_ao`、`cold_junction_ao`、`modbus_ao`），数据空间映射 `reg_map.h/.c`（读取编码、写定位与候选合并），通道配置、地址与工厂校准规则纯逻辑 `channel_rules.h/.c`（配置校验+归一化同一次操作、失败不改入参，`channel_cfg_addr_valid()` 校验 1..240 基址，工厂系数恒等/限幅/32 B `ch_cal_t`），码值软件滤波 `channel_filter.h/.c`（中值 + EMA 级联，中值窗口 `CHANNEL_FILTER_WINDOW` 编译期配置——默认 3、必须为正奇数，τ = 0.2 s，全通道同参；原有遥测值为滤波后工程值，另有未校准前端量 M），参数持久化 `param_store.h/.c`（唯一包含 `flashdb.h` 的生产编译单元：`fdb_kvdb` 单实例、KV schema/默认表、加载值校验、读写与写后回读验证）。
 - `tests/`：6 个宿主纯逻辑测试可执行，按 `-Suite fast|full` 分层（默认 `fast`；当前两层等价，均为日常门禁）：`test_reg_map`、`test_config_validate`、`test_analog_input_convert`、`test_channel_cal`、`test_channel_filter`、`test_channel_filter_disabled`。只链接纯逻辑源码，不链接 QP/C，不含设备假件或 FlashDB 桩（`param_store` 不进宿主测试）。`tests/run_host_tests.ps1` 编译并运行这些纯逻辑测试，共享对象缓存进 `build/host/obj/`；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
-- 板上测试固件：`board_test/` 是驱动层 RTT 命令树固件（SPI/I2C/RS485/TMP75/SIG24131/模拟输入功能六个用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、不属于六个驱动用例），`app_test/` 是应用层逐 AO 隔离状态机测试固件（含 L2 状态轨迹）；各自的操作手册分别为 `board_test/README.md` 与 `app_test/README.md`。
-- EIDE 构建目标：`prod`（生产固件）、`board_test`、`app_test`；硬件固定使用新板引脚映射。用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
+- 板上测试固件：`board_test/` 是驱动层 RTT 命令树固件（SPI/I2C/RS485/TMP75/SIG24131/模拟输入功能六个用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、不属于六个驱动用例），操作手册为 `board_test/README.md`。
+- EIDE 构建目标：`prod`（生产固件）、`board_test`（板级驱动测试固件）；硬件固定使用新板引脚映射。用 EIDE 的切换 target 选择当前目标后构建/烧录，不再手工改 `excludeList`。
 - `board/`：时钟、外设、SysTick/NVIC 与板级设备对象，包括地址拨码的硬件适配；不初始化日志、不在 `board_init()` 内打开 FlashDB。
 - `board/ports/`：SEGGER RTT、EasyLogger、FlashDB/FAL、QP 的移植代码。
 - `board/vendor_wk/`：WorkBench 生成代码，保留其原始注释。
@@ -55,7 +54,7 @@ SysTick/NVIC 在 `QF_onStartup()` 配置（SysTick 1 ms、NVIC 优先级），�
 
 日志必须先于 `board_init()` 初始化，`board_init()` 内的 `elog_error()` 诊断信息才可见。
 
-参数存储的初始化不在 `board_init()` 内。`app/param_store.c` 是唯一包含 `flashdb.h` 的生产编译单元，由 `modbus_ao_ctor()` 经 `param_store_open()` 调用 `fdb_kvdb_init()` 打开 `fdb_kvdb` 分区（FlashDB 在 `_fdb_init_ex` 内自行调用 `fal_init()`，无需显式调用；仍在 `QF_run()` 之前）。日志必须在 `fdb_kvdb_init()` 之前启动。持久化写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`/`caltest`）在目标板上覆盖；宿主纯逻辑测试不覆盖 FlashDB。
+参数存储的初始化不在 `board_init()` 内。`app/param_store.c` 是唯一包含 `flashdb.h` 的生产编译单元，由 `modbus_ao_ctor()` 经 `param_store_open()` 调用 `fdb_kvdb_init()` 打开 `fdb_kvdb` 分区（FlashDB 在 `_fdb_init_ex` 内自行调用 `fal_init()`，无需显式调用；仍在 `QF_run()` 之前）。日志必须在 `fdb_kvdb_init()` 之前启动。持久化写语义尚无宿主覆盖，需在目标板上验证（宿主纯逻辑测试不链接 FlashDB）。
 
 ## 日志链路
 
@@ -71,7 +70,7 @@ elog_* / FDB_PRINT / printf
 - `printf` 通过 `fputc()` 逐字节重定向到 RTT，仅作兜底；高频日志使用 EasyLogger。
 - EasyLogger 行缓冲 256 B，输出级别 `ELOG_LVL_DEBUG`，格式 `LVL | TAG`，不开异步、缓冲和颜色；输出不含文件/函数/行号字段（`elog_cfg.h` 注释掉 `ELOG_FMT_USING_*`，全工程省约 0.86 KB ROM）。
 - 标签约定：`modbus_ao`、`board`、`channel_ao`、`cold_junction_ao`；日志格式串一律英文 ASCII，RTT Viewer 以 Latin-1 显示。
-- 日志分层：生产固件只输出 L1 关键事件（`channel_ao` 配置生效/失败、量程变更、故障进入/清除/切换；`cold_junction_ao` 读失败/连续失败无效/恢复；`modbus_ao` 提交/加载/初始化、队列低水位与 TX 诊断（`tx done=%u timeout=%u`，debug 级）；`board` 初始化与故障诊断），严禁采样值、滤波中间量或统计窗等观测类日志；状态机轨迹（L2）只在 `app_test` 固件编译。
+- 日志分层：生产固件只输出 L1 关键事件（`channel_ao` 配置生效/失败、量程变更、故障进入/清除/切换；`cold_junction_ao` 读失败/连续失败无效/恢复；`modbus_ao` 提交/加载/初始化、队列低水位与 TX 诊断（`tx done=%u timeout=%u`，debug 级）；`board` 初始化与故障诊断），严禁采样值、滤波中间量或统计窗等观测类日志。
 - `elog_cfg.h` 必须位于 EasyLogger 中间件 include 目录之前，否则会使用模板配置。
 - 当前约定不在中断上下文打日志；`elog_port_output_lock/unlock` 为空，多任务或 ISR 日志需要补临界区。
 - FlashDB 的 `FDB_PRINT` 直接转到 `elog_raw()`，因此 FlashDB 一条日志可能分成多次 RTT 写入。
@@ -283,9 +282,9 @@ elog_* / FDB_PRINT / printf
 ## 构建
 
 - IDE：EIDE
-- 构建目标：`prod`（生产固件）、`board_test`（驱动测试固件）、`app_test`（应用层逐 AO 隔离测试固件）；硬件固定使用新板映射，用 EIDE 切换 target 后构建/烧录，不手改 `excludeList`
-- 编译器：ARMCLANG 6，C99；`prod` 与 `board_test` 使用 `-O1`，`app_test` 使用 `-Oz`（EIDE `level-image-size`）；`-O0` 下完整 QP 运行时与 FlashDB KV 层会超出 60 KB Flash（实时 ROM/RAM 占用与余量以链接器输出为准，本文不再维护基线数字；纯逻辑语义由宿主 gcc 测试守护）
+- 构建目标：`prod`（生产固件）、`board_test`（板级驱动测试固件）；硬件固定使用新板映射，用 EIDE 切换 target 后构建/烧录，不手改 `excludeList`
+- 编译器：ARMCLANG 6，C99；`prod` 与 `board_test` 使用 `-O1`；`-O0` 下完整 QP 运行时与 FlashDB KV 层会超出 60 KB Flash（实时 ROM/RAM 占用与余量以链接器输出为准，本文不再维护基线数字；纯逻辑语义由宿主 gcc 测试守护）
 - 运行库：microlib
-- 调试构建定义：`AT32F421C8T7`（`app_test` 另定义 `APP_TEST`）；板级代码固定使用新板引脚映射
+- 调试构建定义：`AT32F421C8T7`；板级代码固定使用新板引脚映射
 - include 顺序要求：`board/ports/easylogger` 必须早于 `../middleware/EasyLogger/easylogger/inc`
 - 参数分区使用 Flash 尾部 4 KB，下载时**禁止全片擦除**：全片擦除会被设备当作崭新空片（默认表物化，工厂校准默认 identity；若键缺失或损坏则置 b2），已固化的配置与校准参数将不可恢复——校准参数必须由上位机留档，以便误擦后重新下发

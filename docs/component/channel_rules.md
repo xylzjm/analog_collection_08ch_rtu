@@ -1,7 +1,7 @@
 # channel_rules — 配置与校准规则纯逻辑
 
 `app/channel_rules.h/.c` 是无 QP 运行时的纯模块，供 `modbus_ao.c`、`param_store.c`、
-`channel_ao.c`、`app_test` 注入路径与宿主测试共用。模块不访问 Flash、不访问 GPIO、不写日志。
+`channel_ao.c` 与宿主测试共用。模块不访问 Flash、不访问 GPIO、不写日志。
 它承载两组规则：配置校验+归一化与从站基址范围（`channel_cfg_validate` / `channel_cfg_addr_valid`），
 以及工厂校准系数（`channel_cal_identity` / `channel_cal_validate`）。
 

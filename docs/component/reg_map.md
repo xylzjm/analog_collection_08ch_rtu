@@ -158,5 +158,5 @@ KV schema/默认表与读写回读 → `app/param_store.h/.c`；
 装配边界、跨跨度读与越界/未装配拒绝、锁定范围判断、候选合并与各块布局及规范 NaN；
 `tests/test_channel_cal.c` 覆盖系数限幅、32 B `ch_cal_t` 布局与事件尺寸；
 `tests/test_config_validate.c` 覆盖 `channel_cfg_validate()`/`channel_cfg_addr_valid()` 的校验、
-归一化与失败不改入参。上板 `app_test/modbus_ao_test` 的 `caltest` 覆盖锁定下读校准区与
-前端成功、跨 79..81 / 80..83 等跨跨度读成功、锁定下写校准 EX 02。
+归一化与失败不改入参。锁定下读校准区与前端成功、跨 79..81 / 80..83 等跨跨度读成功、
+锁定下写校准 EX 02 无宿主覆盖，需在目标板上验证。

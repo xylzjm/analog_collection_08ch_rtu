@@ -30,12 +30,12 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 - 只能通过 EIDE 构建：VS Code 任务 `build`、`rebuild`、`clean`、`flash`、
   `build and flash`，或使用项目 uid `2b2c107904df4cdb1e97e57d6947db29` 的 EIDE MCP
   工具（`rebuild` 是可靠的全量检查）。
-- EIDE 工程有三个 target：`prod`（生产固件）、`board_test`（板级驱动测试固件）、
-  `app_test`（应用层逐 AO 隔离测试固件），硬件固定使用新板引脚映射。在 EIDE 中切换
+- EIDE 工程有两个 target：`prod`（生产固件）、`board_test`（板级驱动测试固件），
+  硬件固定使用新板引脚映射。在 EIDE 中切换
   target 后构建/烧录，不再手工改 `excludeList` 切换测试与生产固件；各 target 的宏和
   编译集在 `.eide/eide.yml` 中显式定义。
-- 构建体积受 60 KB Flash 与 16 KB SRAM 约束。`prod` 与 `board_test` 选择 `-O1`，`app_test` 选择
-  `-Oz`（EIDE `level-image-size`）；`-O0` 下完整 QP 运行时加上 FlashDB KV 层会超出
+- 构建体积受 60 KB Flash 与 16 KB SRAM 约束。`prod` 与 `board_test` 选择 `-O1`；
+  `-O0` 下完整 QP 运行时加上 FlashDB KV 层会超出
   60 KB Flash。ROM 余量是稀缺资源；文档不再维护 ROM/RAM 基线数字，实时占用与余量以
   链接器输出为准，超区由链接器硬门拦截。
 - 烧录时绝不要整片擦除：最后 4 KB（`0x0800F000..0x0800FFFF`）存放 `fdb_kvdb`
@@ -43,9 +43,8 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 - SKU 变体在编译期固定通道数：在 EIDE 预处理器宏（`.eide/eide.yml` 的
   `defineList`）中定义 `BOARD_CHANNEL_COUNT=N`（1..8）；未定义时默认
   全部板位，范围由 `board/inc/board_config.h` 校验。该宏是“已装配通道数”的
-  唯一名字，板级与应用代码共用。三个 target 的 define 列表都定义 `AT32F421C8T7`，
-  `app_test` 另加 `APP_TEST`；`QACTIVE_CAN_STOP` 由 `board/ports/qp/qp_config.h` 无条件定义（对所有
-  target 生效）。三个 target 均未定义 `BOARD_CHANNEL_COUNT`，所以默认都是全部 8 个
+  唯一名字，板级与应用代码共用。两个 target 的 define 列表都定义 `AT32F421C8T7`。
+  两个 target 均未定义 `BOARD_CHANNEL_COUNT`，所以默认都是全部 8 个
   位置。未焊接的位置返回
   EX 02（ILLEGAL_DATA_ADDRESS）；KV 键保持
   8 位置布局。宿主纯逻辑测试不覆盖 SKU 变体；验证变体要编译对应固件 target 并在
@@ -57,8 +56,8 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 
 ## 添加源文件
 
-- `.eide/eide.yml` 显式列出每个文件（`srcDirs: []`），三个 target（`prod`/
-  `board_test`/`app_test`）再通过各自的 `excludeList` 选择编译集。
+- `.eide/eide.yml` 显式列出每个文件（`srcDirs: []`），两个 target（`prod`/
+  `board_test`）再通过各自的 `excludeList` 选择编译集。
   新增的 `.c` 必须显式注册进工程文件列表（虚拟文件夹）并归入相关 target；否则会被
   静默地排除在构建之外。在 EIDE UI（或 YAML）中注册后，必须 `eide_reload` 再重新
   构建。
@@ -155,10 +154,9 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
   `channel_cfg_addr_valid` 与 `param_store_save_*` 后更新镜像）、启动加载
   （`load_all()` 调 `param_store_load_*` 并维护 mask/active_cal）、事件、从站、地址与故障字。
   cal 随 cfg/dev 进入默认表并预写 identity，KV 值直接为 32 B `ch_cal_t`，无头字段。持久化
-  写语义由板上 `app_test` 的 `modbus_ao_test`（`writetest`/`caltest`）在目标板上覆盖，但不模拟
-  真 Flash 写失败/掉电，也不覆盖寄存器 80、地址加载故障恢复或拨码采样失败回退；
-  `caltest` 只检查成功写后标志为 0 与 active_cal 不变，不强制先前写失败或损坏 KV，
-  完整复位生效用例见 `app_test/README.md`。宿主纯逻辑测试不链接 FlashDB，也不再保留设备/存储假件。
+  写语义尚无宿主覆盖，需在目标板上验证：寄存器 80 的 KV 提交、地址加载故障恢复、
+  拨码采样失败回退、真 Flash 写失败/掉电与“写 cal → 改配 → 未复位仍旧值 → 复位后新值”
+  的复位生效均待上板收口。宿主纯逻辑测试不链接 FlashDB，也不再保留设备/存储假件。
 - 应用结果以 `CFG_APPLIED_SIG` 传递（AoChannel 发布，AoModbus 记录
   `config.applied_mask`），提交成功的原配置写入直接发布 `CONFIG_SET_SIG{ch,cfg,cal}`：任何被动模块都
   不会回调活动对象；运行期校准写只更新镜像与 KV，需复位后生效。
@@ -185,8 +183,7 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
   `cold_junction_ao` 只允许传感器读失败/连续失败无效/恢复三点（tag
   `cold_junction_ao`）；`modbus_ao` 维持既有日志，持久化日志仍用 `modbus_ao` 标签
   （`param_store` 沿用该标签，不新增标签）。严禁在采样路径输出采样值、
-  滤波中间量或统计窗等观测类日志。L2 状态机轨迹层仅 `app_test` 编译（虚表三通
-  钩子）。未经用户明示不得新增观测类日志。
+  滤波中间量或统计窗等观测类日志。未经用户明示不得新增观测类日志。
 - 参数数据库由 `app/param_store.c` 拥有。它在单步的 `modbus_ao_ctor()` 中经
   `param_store_open()`（内部 `fdb_kvdb_init()`）打开，时点仍在
   `QActive_start()`/`QF_run()` 之前；`main.c` 只移交
@@ -239,8 +236,8 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
 验证链：EIDE rebuild 成功（链接器超区即失败；ROM/RAM 不再维护基线数字对比）＋
 触发表要求时宿主测试全绿＋改动代码符合 `.clang-format`（见「风格」）。
 
-1. 构建：在 EIDE 中切换到对应 target 后 `rebuild`（`prod`/`board_test`/`app_test`
-   按改动范围选择；涉及 `board/` 共享驱动或 `board_pinmap` 时，三个 target 都应构建通过）。
+1. 构建：在 EIDE 中切换到对应 target 后 `rebuild`（`prod`/`board_test`
+   按改动范围选择；涉及 `board/` 共享驱动或 `board_pinmap` 时，两个 target 都应构建通过）。
 2. 宿主测试：在仓库根目录运行 `pwsh tests/run_host_tests.ps1`
    （`-Suite fast|full` 选层，默认 `fast`；`-KeepExe` 保留可执行文件；`-Clean`
    清空共享对象缓存）。gcc 须在 PATH 上；脚本会回退到
@@ -260,10 +257,9 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
      | `app/channel_rules.*` | `-Suite fast`（`test_channel_cal`＋`test_config_validate`） |
      | `app/channel_filter.*` | `-Suite fast`（`test_channel_filter`＋`test_channel_filter_disabled`） |
      | `board/inc/analog_input_convert.h`、`../library` 的 analog_input_math | `-Suite fast`（`test_analog_input_convert`） |
-     | `app/**` 其余（AO、`app.h`、`main.c`、不进宿主的 `param_store` 等） | EIDE 对应 target（`prod`/`app_test`）rebuild＋上板验证；宿主无覆盖 |
+     | `app/**` 其余（AO、`app.h`、`main.c`、不进宿主的 `param_store` 等） | EIDE `prod` target rebuild＋上板验证；宿主无覆盖 |
      | `board/inc`、`board/src/**`、`board/ports/**`（含 `board_config.h`） | EIDE 相关 target rebuild＋上板验证；宿主无覆盖 |
      | `board_test/**` | EIDE `board_test` target rebuild＋上板验证（见 `board_test/README.md`） |
-     | `app_test/**` | EIDE `app_test` target rebuild＋上板验证（见 `app_test/README.md`） |
      | `board/vendor_wk/**` 生成代码 | EIDE rebuild |
      | `docs/**`、`README.md`、`AGENTS.md`、纯注释 | 不跑 |
      | `tests/**`、`run_host_tests.ps1` | `-Suite full` |
@@ -271,7 +267,7 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
      | 发版/合并前/拿不准 | `-Suite full`＋全部 target rebuild |
 
    - 一句话纪律：只改纯逻辑模块 → `-Suite fast`；改测试装置/发版/拿不准 →
-     `-Suite full`；涉及 `app/`、`board/`、`board_test/`、`app_test/` → 对应 target
+     `-Suite full`；涉及 `app/`、`board/`、`board_test/` → 对应 target
      rebuild＋上板验证（宿主无覆盖）；只改文档/生成代码 → 按上表处理。
    - 宿主只有 6 个纯逻辑可执行，全部位于 `tests/`（扁平），均归属 `fast`：
      `test_reg_map`（纯映射、读取编码与写定位/候选合并）、`test_config_validate`（`channel_cfg_validate`
@@ -283,9 +279,8 @@ SEGGER RTT、EasyLogger、flashDB/FAL）。多根工作区文件把这两个目�
      `test_channel_filter_disabled`（同一源以 `-DCHANNEL_FILTER_ENABLE=0` 编译的
      直通变体）。`tests/` 只链接纯逻辑源码，不链接 `param_store`（FlashDB），也不再有 QP 宿主端口、设备假件或
      FlashDB 桩；`tests/` 不在 EIDE 构建内，不影响 ROM/RAM，也说明不了目标板时序。
-   - 板上测试固件两个：`board_test/`（驱动层 RTT 命令树，六个用例，手册
-     `board_test/README.md`）与 `app_test/`（应用层逐 AO 隔离状态机测试，手册
-     `app_test/README.md`）；两者都是 EIDE 独立 target，烧录切换用 switch target，
+   - 板上测试固件只有一个：`board_test/`（驱动层 RTT 命令树，六个用例，手册
+     `board_test/README.md`）；它是 EIDE 独立 target，烧录切换用 switch target，
      不手改 `excludeList`。
 3. 脚本对每个测试打印 `N checks, 0 failures` 并报告编译/运行耗时。
 4. `../library` 中的纯逻辑代码在 `<module>/test/*.c` 下有自包含宿主测试

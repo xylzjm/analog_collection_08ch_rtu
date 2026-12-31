@@ -136,16 +136,3 @@ static QState cold_junction_ao_sampling(cold_junction_ao_t* const me, QEvt const
     }
     return status;
 }
-
-#ifdef APP_TEST
-char const* cold_junction_ao_state_name(QStateHandler state)
-{
-    if ( state == Q_STATE_CAST(&cold_junction_ao_starting) ) {
-        return "starting";
-    }
-    if ( state == Q_STATE_CAST(&cold_junction_ao_sampling) ) {
-        return "sampling";
-    }
-    return "unknown";
-}
-#endif

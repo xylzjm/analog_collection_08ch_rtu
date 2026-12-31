@@ -731,31 +731,3 @@ static QState channel_ao_measuring(channel_ao_t* const me, QEvt const* const e)
     }
     return status;
 }
-
-#ifdef APP_TEST
-char const* channel_ao_state_name(QStateHandler state)
-{
-    if ( state == Q_STATE_CAST(&channel_ao_unconfigured) ) {
-        return "unconfigured";
-    }
-    if ( state == Q_STATE_CAST(&channel_ao_working) ) {
-        return "working";
-    }
-    if ( state == Q_STATE_CAST(&channel_ao_detecting) ) {
-        return "detecting";
-    }
-    if ( state == Q_STATE_CAST(&channel_ao_checking) ) {
-        return "checking";
-    }
-    if ( state == Q_STATE_CAST(&channel_ao_broken) ) {
-        return "broken";
-    }
-    if ( state == Q_STATE_CAST(&channel_ao_settling) ) {
-        return "settling";
-    }
-    if ( state == Q_STATE_CAST(&channel_ao_measuring) ) {
-        return "measuring";
-    }
-    return "unknown";
-}
-#endif

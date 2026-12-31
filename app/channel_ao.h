@@ -62,16 +62,6 @@ void channel_ao_ctor(channel_ao_t* me,
                      uint8_t ch,
                      analog_input_t* input);
 
-#ifdef APP_TEST
-/**
- * @brief 返回状态处理函数的可读名（仅 app_test 编译）。
- *
- * @param state 由 QHsm_getStateHandler_() 取得的状态处理函数。
- * @return 可读状态名；未知状态返回 "unknown"。
- */
-char const* channel_ao_state_name(QStateHandler state);
-#endif
-
 #ifdef __cplusplus
 }
 #endif

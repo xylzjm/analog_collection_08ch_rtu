@@ -22,7 +22,7 @@
 | --- | --- |
 | 需求 | 8 路独立模拟输入（TC/PT100/4-20 mA/0-10 V），冷端单片 TMP75；TC/PT100 断线检测与测量互斥、正常测量期 3 s 检查、确认断线后锁存检测态并 1 s 重检、先检后测；Modbus 按通道配置、设备地址与默认锁定的出厂两点校准（4 槽 k/b，复位生效）；通道故障经状态寄存器独立上报，冷端+设备故障合并为设备故障位域；配置/校准写经变化检查后同步固化 |
 | 平台/执行 | AT32F421C8T7（120 MHz，60 KB ROM/16 KB SRAM）；生产目标 `prod` 使用 armclang -O1 + microlib（-O0 超 ROM 预算）；QP/C 8.1.3，QV 协作内核（AO 间不抢占，ISR 只投递）；SysTick 1 ms 唯一 tick 源；QHsm 手写状态处理函数 |
-| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`/`app_test`，板级引脚固定使用新板映射）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 6 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`/`app_test`（§9） |
+| 构建/测试 | EIDE（uid `2b2c107904df4cdb1e97e57d6947db29`，target：`prod`/`board_test`，板级引脚固定使用新板映射）；断言统一 `Q_ASSERT`/`Q_onError`（RTT 直写）；宿主纯逻辑测试 6 个可执行（`-Suite fast|full`，默认 `fast`），板上测试固件 `board_test`（§9） |
 
 ### 架构形状的理由（why）
 
@@ -66,8 +66,8 @@
    行为、寄存器/KV/事件/日志语义不变。取舍：AoModbus 减负、边界职责清晰、
    校验可独立宿主测试（存储因要链接 FlashDB 不进宿主），代价是镜像与存储之间多一层显式传参
    （旧回调网的教训仍然
-   适用：一旦让存储反向通知 AO 就回到所有权倒挂）。写语义由板上 `app_test` 的
-   `modbus_ao_test`（`writetest`/`caltest`）覆盖。
+   适用：一旦让存储反向通知 AO 就回到所有权倒挂）。写语义尚无宿主覆盖，需在目标板上
+   验证。
 6. **速率 tick 表算出来，8 位置表只有一个宏**：13 档速率只有两个用途——驱动配置
    （mHz）与采样节拍（tick 数）。`APP_RATE_LIST` 一个 X 宏生成枚举与 mHz 表，tick
    数由 `ceil(1e6/mHz)` 现算（每次 Measuring entry 一次整数除法），不存在第二份
@@ -317,8 +317,7 @@ QF_run();
    AoModbus 用当前基址与注入的 `dip_code` 合成线上地址，不访问 GPIO。
    运行中拨动拨码不生效，必须复位或重新上电重新采样。
 
-停止与故障安全：生产固件无正常停止路径（不调用 `QActive_stop()`）；`app_test` 的
-上下文停止清理语义仅用于测试隔离，上板 stop 实测待做（bring-up 观察项）。断言
+停止与故障安全：生产固件无正常停止路径（不调用 `QActive_stop()`）。断言
 `Q_onError` RTT 直写后停机；合法外部异常
 （Flash 写失败、TMP75 失效、SIG24131 IO 错、断线）走状态机恢复路径。掉电安全由
 FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置写任意时刻断电
@@ -330,7 +329,7 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
   故障进入/清除/切换；`cold_junction_ao` 读失败/连续失败无效/恢复；
   `modbus_ao` 提交/加载/初始化、队列低水位与 TX 诊断（`tx done=%u timeout=%u`，
   debug 级）；`board` 初始化/故障诊断），严禁采样值
-  或统计窗观测日志；L2 状态机轨迹仅在 `app_test` 编译。异常现场 `Q_onError` RTT
+  或统计窗观测日志。异常现场 `Q_onError` RTT
   直写（ISR 安全）；不使用 QS/QSpy。
 - 宿主测试 6 个纯逻辑可执行（`tests/run_host_tests.ps1`，`-Suite fast|full`，默认
   `fast`；当前两层等价）：`test_reg_map`（纯映射、读取编码与写定位/候选合并）、`test_config_validate`
@@ -341,16 +340,13 @@ FlashDB 分阶段写 + CRC + 上电恢复托管（`modbus_ao.md` §6）：配置
 - 板上测试固件（EIDE 独立 target，用 switch target 构建/烧录）：
   - `board_test`：驱动层 RTT 命令树六用例；主菜单另有 `addr` 实时诊断命令，不进入子上下文、
     不属于六个驱动用例（手册 `board_test/README.md`）。
-  - `app_test`：应用层逐 AO 隔离状态机测试（L2 轨迹；`modbus_ao_test` 的
-    `writetest` 与 `caltest` 覆盖上板写语义守护；手册 `app_test/README.md`）。
-- 上板验证要点（尚未在硬件收口）：写事务全路径（EX 00=已固化 / 03 整帧拒绝 /
-  04+b1；`app_test` 的 `writetest`/`caltest` 提供上板回归）、掉电循环（旧值或新值）、断线码
+- 上板验证要点（尚未在硬件收口）：写事务全路径（含寄存器 80；EX 00=已固化 / 03 整帧拒绝 /
+  04+b1）、掉电循环（旧值或新值）、断线码
   （TC 2 / PT100 3、4、5）、冷端失效 ≤3 s（3 拍）内 b0、8×100 Hz 压测低水位、Modbus
   应答时序、拨码 RC 等待（生产复用 300 ms、board_test 局部 `BT_DIP_SETTLE_WAIT_MS`=5 ms）、
   组合根上电采样一次与 `dip_code` 注入、拨码 0..7 与基址合成/边界/旧值大于 240 加载失败，
-  采样失败按码 0 退化基址、运行期拨动地址不变及复位后生效、board_test addr 实时诊断，
-  app_test 每次 enter 重新采样与生产差异、升级地址偏移、`QActive_stop` 清理语义。
-  `writetest` 不覆盖寄存器 80、地址加载故障恢复或拨码采样失败回退；`caltest` 不模拟真实 Flash 写失败或掉电。
+  采样失败按码 0 退化基址、运行期拨动地址不变及复位后生效、board_test addr 实时诊断、
+  升级地址偏移。
   校准待上板验证：解锁/复位锁定、四槽写回与复位生效、frontend 读数、锁定下写校准 EX02 与
   锁定下读校准/前端成功（含 0..209、0..42 跨跨度读）、校准损坏 b2、
   返修单通道写与未装配 SKU 的 EX02。
