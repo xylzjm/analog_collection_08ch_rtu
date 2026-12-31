@@ -39,8 +39,9 @@ ElogErrCode elog_port_init(void)
     return result;
 }
 
-void elog_port_deinit(void)
+ElogErrCode elog_port_deinit(void)
 {
+    return ELOG_NO_ERR;
 }
 
 void elog_port_output(const char* log, size_t size)
