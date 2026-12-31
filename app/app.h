@@ -42,7 +42,7 @@ typedef enum {
     CH_TC_TYPE_N = 4,
     CH_TC_TYPE_R = 5,
     CH_TC_TYPE_S = 6,
-    CH_TC_TYPE_T = 7
+    CH_TC_TYPE_T = 7,
 } ch_tc_type_t;
 
 /** @brief 表示“不是热电偶”的 tc_type 值（归一化结果）。 */
@@ -95,16 +95,15 @@ Q_ASSERT_STATIC((0U APP_RATE_LIST(APP_RATE_COUNT_ONE)) == CH_CONFIG_RATE_CODE_CO
  * 未使用 packed/pragma pack。校验与归一化是同一次操作：语义相同的配置必须
  * 逐字节相等（param_store 的保存变化检查依赖 memcmp）。该契约由
  * channel_rules.c 中的 channel_cfg_validate() 强制：type 必须为
- * 0..CH_TYPE_MAX-1（CH_TYPE_MAX 本身无效）；
- * 热电偶的 tc_type 必须
- * 为 CH_TC_TYPE_B..T，其余情况归一化为 CH_TC_TYPE_NONE；rate_code 必须为
+ * 0..CH_TYPE_MAX-1（CH_TYPE_MAX 本身无效）；热电偶的 tc_type 必须为
+ * CH_TC_TYPE_B..T，其余情况归一化为 CH_TC_TYPE_NONE；rate_code 必须为
  * 0..CH_CONFIG_RATE_CODE_MAX；四个浮点数必须均为有限值；非线性输入类型的
  * linear_min/linear_max 归一化为 0.0。
  */
 typedef struct {
     uint8_t type;       /**< 输入类型，ch_type_t。 */
     uint8_t tc_type;    /**< 热电偶分度类型（CH_TC_TYPE_*）或 CH_TC_TYPE_NONE。 */
-    uint16_t rate_code; /**< 采样速率码，rate_code_t（0..12）。 */
+    uint16_t rate_code; /**< 采样速率码，rate_code_t（0..CH_CONFIG_RATE_CODE_MAX）。 */
     float linear_min;   /**< 线性输入下限，工程值。 */
     float linear_max;   /**< 线性输入上限，工程值。 */
     float offset;       /**< 用户偏置：value = 工程值 * gain + offset。 */
